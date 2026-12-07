@@ -79,11 +79,57 @@ async def test_set_focus_offset_composes_and_publishes() -> None:
     telescope.brot.focus.set.assert_awaited_once_with(10.25)
     assert telescope.focus_offset == 0.25
 
-    # ...and the published focus subtracts the offset back out of the new position
+    # ...and the published focus subtracts the offset back out of the commanded position, even though the
+    # (mocked) CURRPOS hasn't caught up yet
     assert telescope.comm.set_state.await_args is not None
     interface, state = telescope.comm.set_state.await_args.args
     assert interface is IFocuser
-    assert (state.focus, state.focus_offset) == (9.75, 0.25)
+    assert (state.focus, state.focus_offset) == (10.0, 0.25)
+
+
+def _focus_telescope(currpos: float, target_distance: float) -> BrotRaDecTelescope:
+    telescope = BrotRaDecTelescope(host="localhost", name="telescope")
+    telescope.brot.focus = MagicMock()
+    telescope.brot.focus.position = currpos
+    telescope.brot.focus.set = AsyncMock()
+    telescope.brot.telescope._telemetry.POSITION.INSTRUMENTAL.FOCUS.TARGETDISTANCE = target_distance
+    telescope._wait_for_focus = AsyncMock()  # type: ignore[method-assign]
+    telescope.comm.set_state = AsyncMock()  # type: ignore[method-assign]
+    return telescope
+
+
+@pytest.mark.asyncio
+async def test_focus_position_uses_commanded_target_when_settled() -> None:
+    # CURRPOS still shows the previous position after the move
+    telescope = _focus_telescope(currpos=10.0, target_distance=0.0)
+    assert telescope._focus_position == 10.0  # nothing commanded yet
+
+    await telescope.set_focus(10.1)
+
+    assert telescope._focus_position == pytest.approx(10.1)
+    set_state = telescope.comm.set_state
+    assert isinstance(set_state, AsyncMock) and set_state.await_args is not None
+    interface, state = set_state.await_args.args
+    assert interface is IFocuser
+    assert state.focus == pytest.approx(10.1)
+
+
+@pytest.mark.asyncio
+async def test_focus_position_uses_currpos_while_moving() -> None:
+    telescope = _focus_telescope(currpos=10.0, target_distance=0.0)
+    await telescope.set_focus(10.1)
+    telescope.brot.telescope._telemetry.POSITION.INSTRUMENTAL.FOCUS.TARGETDISTANCE = 0.5
+    assert telescope._focus_position == 10.0
+
+
+@pytest.mark.asyncio
+async def test_focus_position_forgets_target_if_move_fails() -> None:
+    telescope = _focus_telescope(currpos=10.0, target_distance=0.0)
+    await telescope.set_focus(10.1)
+    telescope._wait_for_focus = AsyncMock(side_effect=TimeoutError)  # type: ignore[method-assign]
+    with pytest.raises(TimeoutError):
+        await telescope.set_focus(10.2)
+    assert telescope._focus_position == 10.0
 
 
 def _telemetry(ha_dist: float, dec_dist: float) -> Any:
