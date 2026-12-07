@@ -40,6 +40,10 @@ from ._weather import build_weather_publisher
 log = logging.getLogger(__name__)
 
 
+# focus axis counts as settled below this target distance [mm]
+MAX_FOCUS_TARGET_DISTANCE = 0.01
+
+
 class BrotBaseTelescope(
     BaseTelescope,
     IFocuser,
@@ -92,6 +96,8 @@ class BrotBaseTelescope(
         self._missing_temperature_sensors: set[str] = set()
         self._temperature_readings: dict[str, float] = {}
         self.focus_offset = 0.0
+        # last commanded focus incl. offset, see _focus_position
+        self._focus_target: float | None = None
         self._roof = roof
 
         self.add_background_task(self._update_task)
@@ -105,6 +111,23 @@ class BrotBaseTelescope(
         except Exception:
             return None
 
+    @property
+    def _focus_position(self) -> float:
+        """Focus position incl. offset.
+
+        CURRPOS in the telemetry lags behind, so right after a move it often still shows the previous
+        position. Once the focus axis has settled, the last target commanded by this module is used instead.
+        This assumes that nobody else moves the focus.
+        """
+        if self._focus_target is not None and self._focus_settled():
+            return self._focus_target
+        return float(self.brot.focus.position)
+
+    def _focus_settled(self) -> bool:
+        return bool(
+            self.brot.telescope._telemetry.POSITION.INSTRUMENTAL.FOCUS.TARGETDISTANCE <= MAX_FOCUS_TARGET_DISTANCE
+        )
+
     async def open(self) -> None:
         await BaseTelescope.open(self)
         asyncio.create_task(self.mqtt.run())
@@ -117,7 +140,7 @@ class BrotBaseTelescope(
         # publish initial states
         await self.comm.set_state(IReady, ReadyState(ready=False))
         await self.comm.set_state(
-            IFocuser, FocuserState(focus=float(self.brot.focus.position), focus_offset=self.focus_offset)
+            IFocuser, FocuserState(focus=self._focus_position - self.focus_offset, focus_offset=self.focus_offset)
         )
         await self.comm.set_state(IOffsetsRaDec, RaDecOffsetState(ra=0.0, dec=0.0))
         await self.comm.set_state(IOffsetsAltAz, AltAzOffsetState(alt=0.0, az=0.0))
@@ -187,7 +210,7 @@ class BrotBaseTelescope(
         # publish focus state
         await self.comm.set_state(
             IFocuser,
-            FocuserState(focus=float(self.brot.focus.position - self.focus_offset), focus_offset=self.focus_offset),
+            FocuserState(focus=self._focus_position - self.focus_offset, focus_offset=self.focus_offset),
         )
 
         # publish temperatures
@@ -263,28 +286,32 @@ class BrotBaseTelescope(
     async def set_focus(self, focus: float, **kwargs: Any) -> None:
         await self._change_motion_status(MotionStatus.SLEWING, interface="IFocuser")
         target = focus + self.focus_offset
+        self._focus_target = None
         await self.brot.focus.set(target)
         await self._wait_for_focus(target)
+        self._focus_target = target
         await self._change_motion_status(MotionStatus.POSITIONED, interface="IFocuser")
         await self.comm.set_state(IFocuser, FocuserState(focus=focus, focus_offset=self.focus_offset))
 
     async def set_focus_offset(self, offset: float, **kwargs: Any) -> None:
         await self._change_motion_status(MotionStatus.SLEWING, interface="IFocuser")
-        focus = self.brot.focus.position
-        target = focus + offset
+        # base position without the old offset, the new offset replaces it
+        base = self._focus_position - self.focus_offset
+        target = base + offset
+        self._focus_target = None
         await self.brot.focus.set(target)
         await self._wait_for_focus(target)
+        self._focus_target = target
         self.focus_offset = offset
         await self._change_motion_status(MotionStatus.POSITIONED, interface="IFocuser")
         await self.comm.set_state(
-            IFocuser, FocuserState(focus=float(self.brot.focus.position - self.focus_offset), focus_offset=offset)
+            IFocuser, FocuserState(focus=self._focus_position - self.focus_offset, focus_offset=offset)
         )
 
     async def _wait_for_focus(self, target: float) -> None:
         await asyncio.sleep(2.0)
-        MAX_TARGET_DISTANCE = 0.01
         await wait_until_settled(
-            lambda: self.brot.telescope._telemetry.POSITION.INSTRUMENTAL.FOCUS.TARGETDISTANCE <= MAX_TARGET_DISTANCE,
+            self._focus_settled,
             self.mqtt,
             resend=lambda: self.brot.focus.set(target),
             poll_interval=0.1,
@@ -435,7 +462,7 @@ class BrotRaDecTelescope(BrotBaseTelescope, IOffsetsRaDec):
     ) -> dict[str, FitsHeaderEntry]:
         hdr = await BrotBaseTelescope.get_fits_header_before(self, namespaces=namespaces, sender=sender, **kwargs)
         tel = self.brot.telescope._telemetry
-        hdr["TEL-FOCU"] = FitsHeaderEntry(self.brot.focus.position, "Focus position [mm]")
+        hdr["TEL-FOCU"] = FitsHeaderEntry(self._focus_position, "Focus position [mm]")
         hdr["HAOFF"] = FitsHeaderEntry(tel.POSITION.INSTRUMENTAL.HA.OFFSET, "Hour Angle offset")
         hdr["DECOFF"] = FitsHeaderEntry(tel.POSITION.INSTRUMENTAL.DEC.OFFSET, "Declination offset")
         return self._filter_fits_namespace(hdr, sender=sender, namespaces=namespaces, **kwargs)
@@ -493,7 +520,7 @@ class BrotAltAzTelescope(BrotBaseTelescope, IOffsetsAltAz, IPointingSeries):
     ) -> dict[str, FitsHeaderEntry]:
         tel = self.brot.telescope._telemetry
         hdr = await BrotBaseTelescope.get_fits_header_before(self, namespaces=namespaces, sender=sender, **kwargs)
-        hdr["TEL-FOCU"] = FitsHeaderEntry(self.brot.focus.position, "Focus position [mm]")
+        hdr["TEL-FOCU"] = FitsHeaderEntry(self._focus_position, "Focus position [mm]")
         hdr["HAOFF"] = FitsHeaderEntry(tel.POSITION.INSTRUMENTAL.HA.OFFSET, "Hour Angle offset")
         hdr["DECOFF"] = FitsHeaderEntry(tel.POSITION.INSTRUMENTAL.DEC.OFFSET, "Declination offset")
         return self._filter_fits_namespace(hdr, sender=sender, namespaces=namespaces, **kwargs)
