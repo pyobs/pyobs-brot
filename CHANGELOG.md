@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Entries for releases before this file existed were generated from commit subjects.
 
+## [Unreleased]
+
+### Fixed
+
+- `TEL-FOCU` and the `IFocuser` state showed the lagging CURRPOS from the telemetry, often still the previous
+  position. They now use the last commanded focus once the axis has settled.
+- `set_focus_offset` added the new offset on top of the old one instead of replacing it.
+
 ## [2.1.0] - 2026-09-22
 
 - Fix pyrefly: use a real Transport() in test_weather.py, not object()
