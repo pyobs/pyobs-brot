@@ -115,6 +115,18 @@ async def test_focus_position_uses_commanded_target_when_settled() -> None:
 
 
 @pytest.mark.asyncio
+async def test_set_focus_offset_replaces_old_offset() -> None:
+    telescope = _focus_telescope(currpos=10.0, target_distance=0.0)
+    await telescope.set_focus_offset(0.45)
+    await telescope.set_focus_offset(0.0)
+    assert telescope._focus_position == pytest.approx(10.0)
+    await telescope.set_focus_offset(0.2)
+    await telescope.set_focus_offset(0.3)
+    assert telescope._focus_position == pytest.approx(10.3)
+    assert telescope.focus_offset == 0.3
+
+
+@pytest.mark.asyncio
 async def test_focus_position_uses_currpos_while_moving() -> None:
     telescope = _focus_telescope(currpos=10.0, target_distance=0.0)
     await telescope.set_focus(10.1)

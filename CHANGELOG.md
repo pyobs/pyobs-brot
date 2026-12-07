@@ -13,6 +13,7 @@ Entries for releases before this file existed were generated from commit subject
 
 - `TEL-FOCU` and the `IFocuser` state showed the lagging CURRPOS from the telemetry, often still the previous
   position. They now use the last commanded focus once the axis has settled.
+- `set_focus_offset` added the new offset on top of the old one instead of replacing it.
 
 ## [2.1.0] - 2026-09-22
 

@@ -295,8 +295,9 @@ class BrotBaseTelescope(
 
     async def set_focus_offset(self, offset: float, **kwargs: Any) -> None:
         await self._change_motion_status(MotionStatus.SLEWING, interface="IFocuser")
-        focus = self._focus_position
-        target = focus + offset
+        # base position without the old offset, the new offset replaces it
+        base = self._focus_position - self.focus_offset
+        target = base + offset
         self._focus_target = None
         await self.brot.focus.set(target)
         await self._wait_for_focus(target)
