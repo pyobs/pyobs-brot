@@ -47,6 +47,15 @@ MAX_FOCUS_TARGET_DISTANCE = 0.01
 # seconds between progress messages while waiting for offsets to settle
 SETTLE_LOG_INTERVAL = 5.0
 
+# alt/az offsets count as arrived if the telemetry is within this of the commanded value [deg]
+OFFSET_TOLERANCE = 0.5 / 3600.0
+
+# seconds the offsets have to stay arrived and the telescope not slewing before they count as settled
+SETTLE_DELAY = 2.0
+
+# TELESCOPE.MOTION_STATE while slewing
+SLEWING_STATE = 1.0
+
 
 class BrotBaseTelescope(
     BaseTelescope,
@@ -507,24 +516,44 @@ class BrotAltAzTelescope(BrotBaseTelescope, IOffsetsAltAz, IPointingSeries):
 
         await resend()
         await asyncio.sleep(1.0)
-        MAX_TARGET_DISTANCE = 2.0 / 3600.0
         start = time.monotonic()
         last_log = start
-        distances = (0.0, 0.0)
+        matched_since: float | None = None
+        state = (0.0, 0.0, 0.0, 0.0, 0.0)  # offset alt/az, target distance alt/az, motion state
 
         def settled() -> bool:
-            nonlocal last_log, distances
-            axes = self.brot.telescope._telemetry.POSITION.INSTRUMENTAL
-            distances = (axes.ALT.TARGETDISTANCE, axes.AZ.TARGETDISTANCE)
-            done = distances[0] <= MAX_TARGET_DISTANCE and distances[1] <= MAX_TARGET_DISTANCE
+            # The axes lag their setpoint while tracking (about 3" in az), so TARGETDISTANCE never gets small enough.
+            # Instead wait for the new offsets to show up in the telemetry, for the telescope to stop slewing and
+            # then give it a moment to settle.
+            nonlocal last_log, matched_since, state
+            telemetry = self.brot.telescope._telemetry
+            axes = telemetry.POSITION.INSTRUMENTAL
+            state = (
+                axes.ALT.OFFSET,
+                axes.AZ.OFFSET,
+                axes.ALT.TARGETDISTANCE,
+                axes.AZ.TARGETDISTANCE,
+                telemetry.TELESCOPE.MOTION_STATE,
+            )
             now = time.monotonic()
+            arrived = abs(state[0] - dalt) <= OFFSET_TOLERANCE and abs(state[1] - daz) <= OFFSET_TOLERANCE
+            if not arrived or state[4] == SLEWING_STATE:
+                matched_since = None
+            elif matched_since is None:
+                matched_since = now
+            done = matched_since is not None and now - matched_since >= SETTLE_DELAY
             if not done and now - last_log >= SETTLE_LOG_INTERVAL:
                 log.info(
-                    'Waiting for offsets to settle (%.0fs): target distance ALT=%.1f", AZ=%.1f" (limit %.1f").',
+                    'Waiting for offsets to settle (%.0fs): offset ALT=%.1f" (want %.1f"), AZ=%.1f" (want %.1f"), '
+                    'target distance ALT=%.1f", AZ=%.1f", motion state %s.',
                     now - start,
-                    distances[0] * 3600.0,
-                    distances[1] * 3600.0,
-                    MAX_TARGET_DISTANCE * 3600.0,
+                    state[0] * 3600.0,
+                    dalt * 3600.0,
+                    state[1] * 3600.0,
+                    daz * 3600.0,
+                    state[2] * 3600.0,
+                    state[3] * 3600.0,
+                    state[4],
                 )
                 last_log = now
             return done
@@ -533,18 +562,23 @@ class BrotAltAzTelescope(BrotBaseTelescope, IOffsetsAltAz, IPointingSeries):
             await wait_until_settled(settled, self.mqtt, resend=resend, poll_interval=0.1)
         except (asyncio.CancelledError, exc.PyobsError):
             log.warning(
-                'Offsets did not settle after %.0fs, last target distance ALT=%.1f", AZ=%.1f" (limit %.1f").',
+                'Offsets did not settle after %.0fs: offset ALT=%.1f" (want %.1f"), AZ=%.1f" (want %.1f"), '
+                'target distance ALT=%.1f", AZ=%.1f", motion state %s.',
                 time.monotonic() - start,
-                distances[0] * 3600.0,
-                distances[1] * 3600.0,
-                MAX_TARGET_DISTANCE * 3600.0,
+                state[0] * 3600.0,
+                dalt * 3600.0,
+                state[1] * 3600.0,
+                daz * 3600.0,
+                state[2] * 3600.0,
+                state[3] * 3600.0,
+                state[4],
             )
             raise
         log.info(
             'Offsets settled after %.1fs, target distance ALT=%.1f", AZ=%.1f".',
             time.monotonic() - start,
-            distances[0] * 3600.0,
-            distances[1] * 3600.0,
+            state[2] * 3600.0,
+            state[3] * 3600.0,
         )
         await self.comm.set_state(IOffsetsAltAz, AltAzOffsetState(alt=dalt, az=daz))
 
