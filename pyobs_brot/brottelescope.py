@@ -523,17 +523,37 @@ class BrotAltAzTelescope(BrotBaseTelescope, IOffsetsAltAz, IPointingSeries):
         hdr["TEL-FOCU"] = FitsHeaderEntry(self._focus_position, "Focus position [mm]")
         hdr["HAOFF"] = FitsHeaderEntry(tel.POSITION.INSTRUMENTAL.HA.OFFSET, "Hour Angle offset")
         hdr["DECOFF"] = FitsHeaderEntry(tel.POSITION.INSTRUMENTAL.DEC.OFFSET, "Declination offset")
+        alt_off, az_off = self._raw_axis_offsets()
+        hdr["ALTOFF"] = FitsHeaderEntry(alt_off, "Raw altitude axis offset incl. pointing offsets [deg]")
+        hdr["AZOFF"] = FitsHeaderEntry(az_off, "Raw azimuth axis offset incl. pointing offsets [deg]")
         return self._filter_fits_namespace(hdr, sender=sender, namespaces=namespaces, **kwargs)
+
+    def _raw_axis_offsets(self) -> tuple[float, float]:
+        """Raw axis offsets as needed for fitting a pointing model.
+
+        The azimuth offset in the telescope is an on-sky value, so it is divided by cos(alt) to get the offset on the
+        axis, then the pointing offsets are added. Same convention as in BROTgui.
+
+        Returns:
+            Tuple of (alt, az) offsets on the axes in degrees.
+        """
+        telemetry = self.brot.telescope._telemetry
+        alt_off = telemetry.POSITION.INSTRUMENTAL.ALT.OFFSET + telemetry.POINTING.OFFSETS.ALT
+        az_off = (
+            telemetry.POSITION.INSTRUMENTAL.AZ.OFFSET / np.cos(np.radians(telemetry.POSITION.HORIZONTAL.ALT))
+            + telemetry.POINTING.OFFSETS.AZ
+        )
+        return float(alt_off), float(az_off)
 
     async def add_pointing_measurement(self, **kwargs: Any) -> None:
         telemetry = self.brot.telescope._telemetry
+        alt_off, az_off = self._raw_axis_offsets()
         data = {
             "Time": Time.now().isot,
             "Az": telemetry.OBJECT.HORIZONTAL.AZ,
             "Alt": telemetry.OBJECT.HORIZONTAL.ALT,
-            "AzOff": telemetry.POSITION.INSTRUMENTAL.AZ.OFFSET / np.cos(np.radians(telemetry.POSITION.HORIZONTAL.ALT))
-            + telemetry.POINTING.OFFSETS.AZ,
-            "AltOff": telemetry.POSITION.INSTRUMENTAL.ALT.OFFSET + telemetry.POINTING.OFFSETS.ALT,
+            "AzOff": az_off,
+            "AltOff": alt_off,
         }
         if self._pointing_log is not None:
             await self._pointing_log(**data)

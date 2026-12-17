@@ -12,6 +12,7 @@ import pytest
 from pyobs.interfaces import IFocuser, IOffsetsRaDec
 
 from pyobs_brot import BrotRaDecTelescope
+from pyobs_brot.brottelescope import BrotAltAzTelescope
 
 
 def test_constructor_defaults() -> None:
@@ -235,3 +236,57 @@ def test_dut1_publisher_and_multi_field_commands_configured() -> None:
     assert telescope.dut1.site == "telescope"
     assert telescope.dut1.interval == 30.0
     assert telescope.mqtt.multi_field_commands is True
+
+
+def _altaz_telemetry(alt_off: float, az_off: float, alt: float, pnt_alt: float, pnt_az: float) -> Any:
+    return SimpleNamespace(
+        POSITION=SimpleNamespace(
+            INSTRUMENTAL=SimpleNamespace(
+                ALT=SimpleNamespace(OFFSET=alt_off),
+                AZ=SimpleNamespace(OFFSET=az_off),
+                HA=SimpleNamespace(OFFSET=0.0),
+                DEC=SimpleNamespace(OFFSET=0.0),
+            ),
+            HORIZONTAL=SimpleNamespace(ALT=alt),
+        ),
+        POINTING=SimpleNamespace(OFFSETS=SimpleNamespace(ALT=pnt_alt, AZ=pnt_az, HA=0.0, DEC=0.0)),
+    )
+
+
+def test_raw_axis_offsets_divide_az_by_cos_alt_and_add_pointing_offsets() -> None:
+    telescope = BrotAltAzTelescope(host="localhost", name="telescope")
+    telescope.brot.telescope._telemetry = _altaz_telemetry(-3.0, -1.5, 60.0, 0.25, 0.5)  # type: ignore[assignment]
+
+    alt_off, az_off = telescope._raw_axis_offsets()
+
+    assert alt_off == pytest.approx(-2.75)
+    assert az_off == pytest.approx(-1.5 / 0.5 + 0.5)  # cos(60 deg) = 0.5
+
+
+@pytest.mark.asyncio
+async def test_altaz_fits_header_contains_raw_axis_offsets() -> None:
+    telescope = BrotAltAzTelescope(host="localhost", name="telescope")
+    telescope.brot.telescope._telemetry = _altaz_telemetry(-3.0, -1.5, 60.0, 0.0, 0.0)  # type: ignore[assignment]
+    telescope.brot.focus = MagicMock()
+    telescope.brot.focus.position = 12
+
+    header = await telescope.get_fits_header_before()
+
+    assert header["ALTOFF"].value == pytest.approx(-3.0)
+    assert header["AZOFF"].value == pytest.approx(-3.0)
+
+
+@pytest.mark.asyncio
+async def test_add_pointing_measurement_logs_raw_axis_offsets() -> None:
+    telescope = BrotAltAzTelescope(host="localhost", name="telescope")
+    telescope.brot.telescope._telemetry = _altaz_telemetry(-3.0, -1.5, 60.0, 0.0, 0.0)  # type: ignore[assignment]
+    telescope.brot.telescope._telemetry.OBJECT = SimpleNamespace(HORIZONTAL=SimpleNamespace(ALT=60.0, AZ=10.0))
+    telescope._pointing_log = AsyncMock()  # type: ignore[assignment]
+
+    await telescope.add_pointing_measurement()
+
+    telescope._pointing_log.assert_awaited_once()
+    assert telescope._pointing_log.await_args is not None
+    kwargs = telescope._pointing_log.await_args.kwargs
+    assert kwargs["AltOff"] == pytest.approx(-3.0)
+    assert kwargs["AzOff"] == pytest.approx(-3.0)
