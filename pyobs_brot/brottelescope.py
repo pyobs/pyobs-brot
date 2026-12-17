@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 from typing import Any
 
 import numpy as np
@@ -42,6 +43,9 @@ log = logging.getLogger(__name__)
 
 # focus axis counts as settled below this target distance [mm]
 MAX_FOCUS_TARGET_DISTANCE = 0.01
+
+# seconds between progress messages while waiting for offsets to settle
+SETTLE_LOG_INTERVAL = 5.0
 
 
 class BrotBaseTelescope(
@@ -504,14 +508,43 @@ class BrotAltAzTelescope(BrotBaseTelescope, IOffsetsAltAz, IPointingSeries):
         await resend()
         await asyncio.sleep(1.0)
         MAX_TARGET_DISTANCE = 2.0 / 3600.0
-        await wait_until_settled(
-            lambda: (
-                self.brot.telescope._telemetry.POSITION.INSTRUMENTAL.ALT.TARGETDISTANCE <= MAX_TARGET_DISTANCE
-                and self.brot.telescope._telemetry.POSITION.INSTRUMENTAL.AZ.TARGETDISTANCE <= MAX_TARGET_DISTANCE
-            ),
-            self.mqtt,
-            resend=resend,
-            poll_interval=0.1,
+        start = time.monotonic()
+        last_log = start
+        distances = (0.0, 0.0)
+
+        def settled() -> bool:
+            nonlocal last_log, distances
+            axes = self.brot.telescope._telemetry.POSITION.INSTRUMENTAL
+            distances = (axes.ALT.TARGETDISTANCE, axes.AZ.TARGETDISTANCE)
+            done = distances[0] <= MAX_TARGET_DISTANCE and distances[1] <= MAX_TARGET_DISTANCE
+            now = time.monotonic()
+            if not done and now - last_log >= SETTLE_LOG_INTERVAL:
+                log.info(
+                    'Waiting for offsets to settle (%.0fs): target distance ALT=%.1f", AZ=%.1f" (limit %.1f").',
+                    now - start,
+                    distances[0] * 3600.0,
+                    distances[1] * 3600.0,
+                    MAX_TARGET_DISTANCE * 3600.0,
+                )
+                last_log = now
+            return done
+
+        try:
+            await wait_until_settled(settled, self.mqtt, resend=resend, poll_interval=0.1)
+        except (asyncio.CancelledError, exc.PyobsError):
+            log.warning(
+                'Offsets did not settle after %.0fs, last target distance ALT=%.1f", AZ=%.1f" (limit %.1f").',
+                time.monotonic() - start,
+                distances[0] * 3600.0,
+                distances[1] * 3600.0,
+                MAX_TARGET_DISTANCE * 3600.0,
+            )
+            raise
+        log.info(
+            'Offsets settled after %.1fs, target distance ALT=%.1f", AZ=%.1f".',
+            time.monotonic() - start,
+            distances[0] * 3600.0,
+            distances[1] * 3600.0,
         )
         await self.comm.set_state(IOffsetsAltAz, AltAzOffsetState(alt=dalt, az=daz))
 
