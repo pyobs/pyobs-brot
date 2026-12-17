@@ -4,6 +4,7 @@ state, focus-offset composition, and the RA/Dec offset scaling + convergence wai
 The BROT/MQTT backend (self.brot) is mocked out; hardware I/O itself is out of scope.
 """
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -290,3 +291,55 @@ async def test_add_pointing_measurement_logs_raw_axis_offsets() -> None:
     kwargs = telescope._pointing_log.await_args.kwargs
     assert kwargs["AltOff"] == pytest.approx(-3.0)
     assert kwargs["AzOff"] == pytest.approx(-3.0)
+
+
+def _altaz_settle_telemetry(alt_dist: float, az_dist: float) -> Any:
+    return SimpleNamespace(
+        POSITION=SimpleNamespace(
+            INSTRUMENTAL=SimpleNamespace(
+                ALT=SimpleNamespace(TARGETDISTANCE=alt_dist),
+                AZ=SimpleNamespace(TARGETDISTANCE=az_dist),
+            )
+        )
+    )
+
+
+def _altaz_telescope(alt_dist: float, az_dist: float) -> BrotAltAzTelescope:
+    telescope = BrotAltAzTelescope(host="localhost", name="telescope")
+    telescope.brot.telescope.set_offset_alt = AsyncMock()  # type: ignore[method-assign]
+    telescope.brot.telescope.set_offset_az = AsyncMock()  # type: ignore[method-assign]
+    telescope.brot.telescope._telemetry = _altaz_settle_telemetry(alt_dist, az_dist)  # type: ignore[assignment]
+    telescope.comm.set_state = AsyncMock()  # type: ignore[method-assign]
+    return telescope
+
+
+@pytest.mark.asyncio
+async def test_set_offsets_altaz_logs_settle_time_and_distances(caplog: pytest.LogCaptureFixture) -> None:
+    telescope = _altaz_telescope(0.0, 1.0 / 3600.0)  # already converged, AZ 1"
+
+    with caplog.at_level("INFO", logger="pyobs_brot.brottelescope"):
+        await telescope.set_offsets_altaz(0.1, 0.2)
+
+    messages = [r.getMessage() for r in caplog.records]
+    assert any(m.startswith("Offsets settled after") and 'AZ=1.0"' in m for m in messages)
+
+
+@pytest.mark.asyncio
+async def test_set_offsets_altaz_logs_last_distances_when_settling_fails(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    telescope = _altaz_telescope(0.0, 5.0 / 3600.0)  # AZ stays 5" off
+
+    async def fail(condition: Any, *args: Any, **kwargs: Any) -> None:
+        condition()  # poll once so the last distances are recorded
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr("pyobs_brot.brottelescope.wait_until_settled", fail)
+
+    with caplog.at_level("INFO", logger="pyobs_brot.brottelescope"):
+        with pytest.raises(asyncio.CancelledError):
+            await telescope.set_offsets_altaz(0.1, 0.2)
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert any("did not settle" in m and 'AZ=5.0"' in m for m in warnings)
+    telescope.comm.set_state.assert_not_awaited()  # type: ignore[attr-defined]
