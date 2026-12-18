@@ -240,7 +240,9 @@ def test_dut1_publisher_and_multi_field_commands_configured() -> None:
     assert telescope.mqtt.multi_field_commands is True
 
 
-def _altaz_telemetry(alt_off: float, az_off: float, alt: float, pnt_alt: float, pnt_az: float) -> Any:
+def _altaz_telemetry(
+    alt_off: float, az_off: float, alt: float, pnt_alt: float, pnt_az: float, derot_off: float = 0.0
+) -> Any:
     return SimpleNamespace(
         POSITION=SimpleNamespace(
             INSTRUMENTAL=SimpleNamespace(
@@ -248,6 +250,7 @@ def _altaz_telemetry(alt_off: float, az_off: float, alt: float, pnt_alt: float, 
                 AZ=SimpleNamespace(OFFSET=az_off),
                 HA=SimpleNamespace(OFFSET=0.0),
                 DEC=SimpleNamespace(OFFSET=0.0),
+                DEROT=SimpleNamespace(OFFSET=derot_off),
             ),
             HORIZONTAL=SimpleNamespace(ALT=alt),
         ),
@@ -279,6 +282,18 @@ async def test_altaz_fits_header_contains_raw_axis_offsets() -> None:
 
     assert header["ALTOFF"].value == pytest.approx(-3.0)
     assert header["AZOFF"].value == pytest.approx(-3.0)
+
+
+@pytest.mark.asyncio
+async def test_altaz_fits_header_contains_derotator_offset() -> None:
+    telescope = BrotAltAzTelescope(host="localhost", name="telescope")
+    telescope.brot.telescope._telemetry = _altaz_telemetry(0.0, 0.0, 60.0, 0.0, 0.0, derot_off=40.0)  # type: ignore[assignment]
+    telescope.brot.focus = MagicMock()
+    telescope.brot.focus.position = 12
+
+    header = await telescope.get_fits_header_before()
+
+    assert header["DEROTOFF"].value == pytest.approx(40.0)
 
 
 @pytest.mark.asyncio
