@@ -13,6 +13,7 @@ from pyobs_brot.brottelescope import BrotAltAzTelescope, BrotRaDecTelescope
 async def test_header_overrides_forward_context_and_filter_all_driver_cards(klass, sender, namespaces):
     telescope = klass(host="localhost", name="telescope", fits_namespaces={"camera": ["TEL-RA", "TEL-FOCU"]})
     telescope.brot.telescope = MagicMock()
+    telescope.brot.telescope.pointing_model = None
     telescope.brot.focus = MagicMock()
     telescope.brot.focus.position = 12
     seen = []
