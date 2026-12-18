@@ -462,6 +462,7 @@ class BrotBaseTelescope(
         hdr = await BaseTelescope.get_fits_header_before(self, namespaces, **kwargs)
 
         hdr["FOCOFF"] = FitsHeaderEntry(self.focus_offset, "Focus offset [mm]")
+        hdr["DEROTOFF"] = FitsHeaderEntry(self.brot.telescope.offset_derot, "Derotator offset [deg]")
 
         tel = self.brot.telescope._telemetry
         hdr["PNTHAOF"] = FitsHeaderEntry(tel.POINTING.OFFSETS.HA, "Pointing model HA correction")
