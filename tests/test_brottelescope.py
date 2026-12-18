@@ -7,10 +7,11 @@ The BROT/MQTT backend (self.brot) is mocked out; hardware I/O itself is out of s
 import asyncio
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from pyobs.interfaces import IFocuser, IOffsetsRaDec
+from pyobs.modules.telescope.basetelescope import BaseTelescope
 
 from pyobs_brot import BrotRaDecTelescope
 from pyobs_brot.brottelescope import BrotAltAzTelescope
@@ -250,7 +251,10 @@ def _altaz_telemetry(alt_off: float, az_off: float, alt: float, pnt_alt: float, 
             ),
             HORIZONTAL=SimpleNamespace(ALT=alt),
         ),
-        POINTING=SimpleNamespace(OFFSETS=SimpleNamespace(ALT=pnt_alt, AZ=pnt_az, HA=0.0, DEC=0.0)),
+        POINTING=SimpleNamespace(
+            OFFSETS=SimpleNamespace(ALT=pnt_alt, AZ=pnt_az, HA=0.0, DEC=0.0),
+            MODEL=SimpleNamespace(TYPE=None, ID=None, SOURCE=None, TERMS={}),
+        ),
     )
 
 
@@ -399,3 +403,88 @@ async def test_set_offsets_altaz_logs_state_when_settling_fails(
     warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
     assert any("did not settle" in m and 'AZ=0.0" (want 720.0")' in m and 'AZ=5.0"' in m for m in warnings)
     telescope.comm.set_state.assert_not_awaited()  # type: ignore[attr-defined]
+
+
+def _model_telescope(**model: Any) -> BrotAltAzTelescope:
+    telescope = BrotAltAzTelescope(host="localhost", name="telescope")
+    telemetry = _altaz_telemetry(0.0, 0.0, 60.0, 0.0, 0.0)
+    telemetry.POINTING.MODEL = SimpleNamespace(**{"TYPE": None, "ID": None, "SOURCE": None, "TERMS": {}, **model})
+    telescope.brot.telescope._telemetry = telemetry  # type: ignore[assignment]
+    telescope.brot.focus = MagicMock()
+    telescope.brot.focus.position = 12
+    return telescope
+
+
+@pytest.mark.asyncio
+async def test_fits_header_has_pointing_model_cards() -> None:
+    telescope = _model_telescope(
+        TYPE="ALTAZ9", ID="2026-12-18", SOURCE="mqtt", TERMS={"AOFF": 0.25, "AN_A": -0.001, "TF": 0.0}
+    )
+
+    header = await telescope.get_fits_header_before()
+
+    assert header["PMODTYPE"].value == "ALTAZ9"
+    assert header["PMODID"].value == "2026-12-18"
+    assert header["PMODSRC"].value == "mqtt"
+    assert header["PM_AOFF"].value == pytest.approx(0.25)
+    assert header["PM_AN_A"].value == pytest.approx(-0.001)
+    assert header["PM_TF"].value == 0.0
+
+
+@pytest.mark.asyncio
+async def test_fits_header_has_no_pointing_model_cards_if_not_published() -> None:
+    telescope = _model_telescope()
+
+    header = await telescope.get_fits_header_before()
+
+    assert not [key for key in header if key.startswith(("PMOD", "PM_"))]
+
+
+@pytest.mark.asyncio
+async def test_fits_header_default_model_has_no_id_card() -> None:
+    # an empty id means the values built into the PLC
+    telescope = _model_telescope(TYPE="ALTAZ9", ID="", SOURCE="default", TERMS={"AOFF": 0.0})
+
+    header = await telescope.get_fits_header_before()
+
+    assert "PMODID" not in header
+    assert header["PMODSRC"].value == "default"
+    assert header["PM_AOFF"].value == 0.0
+
+
+@pytest.mark.asyncio
+async def test_fits_header_skips_terms_that_are_no_fits_keyword(caplog: pytest.LogCaptureFixture) -> None:
+    telescope = _model_telescope(TYPE="EQ", TERMS={"AOFF": 1.0, "C_mAl_tau": 2.0, "A B": 3.0})
+
+    with caplog.at_level("WARNING"):
+        header = await telescope.get_fits_header_before()
+        await telescope.get_fits_header_before()
+
+    assert header["PM_AOFF"].value == 1.0
+    assert not [key for key in header if key.startswith("PM_") and key != "PM_AOFF"]
+    # one warning per skipped name, not one per frame
+    warnings = [r.getMessage() for r in caplog.records if "does not fit a FITS keyword" in r.getMessage()]
+    assert sorted(warnings) == [
+        "Pointing model term A B does not fit a FITS keyword, not written to the header.",
+        "Pointing model term C_mAl_tau does not fit a FITS keyword, not written to the header.",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_radec_fits_header_has_pointing_model_cards() -> None:
+    telescope = BrotRaDecTelescope(host="localhost", name="telescope")
+    telescope.brot.telescope = MagicMock()
+    telescope.brot.telescope.pointing_model = SimpleNamespace(
+        TYPE="ALTAZ9", ID="x", SOURCE="stored", TERMS={"AOFF": 0.5}
+    )
+    telescope.brot.focus = MagicMock()
+    telescope.brot.focus.position = 12
+
+    async def base(self: Any, namespaces: Any = None, **kwargs: Any) -> dict[str, Any]:
+        return {}
+
+    with patch.object(BaseTelescope, "get_fits_header_before", base):
+        header = await telescope.get_fits_header_before()
+
+    assert header["PM_AOFF"].value == 0.5
+    assert header["PMODSRC"].value == "stored"

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 import time
 from typing import Any
 
@@ -39,6 +40,9 @@ from ._settle import check_settling_alive, wait_until_settled
 from ._weather import build_weather_publisher
 
 log = logging.getLogger(__name__)
+
+# valid FITS keyword: upper case letters, digits, hyphen, underscore, at most 8 characters
+_FITS_KEYWORD = re.compile(r"^[A-Z0-9_-]{1,8}$")
 
 
 # focus axis counts as settled below this target distance [mm]
@@ -94,6 +98,7 @@ class BrotBaseTelescope(
 
         self.mqtt = MQTTTransport(host, port, ra_in_hours=ra_in_hours, multi_field_commands=multi_field_commands)
         self.brot = BROT(self.mqtt, name)
+        self._skipped_model_terms: set[str] = set()
         self.weather = build_weather_publisher(
             self.mqtt,
             name,
@@ -416,6 +421,34 @@ class BrotBaseTelescope(
             await check_settling_alive(self.mqtt)
             await asyncio.sleep(1)
 
+    def _pointing_model_header(self) -> dict[str, FitsHeaderEntry]:
+        """FITS cards for the pointing model the PLC reports as active, so every frame records which model it was
+        taken with. Empty if the PLC does not publish one.
+
+        A term whose name does not make a valid FITS keyword (``PM_`` plus the name, upper case, at most 8 characters)
+        is skipped, with one warning per name.
+        """
+        model = self.brot.telescope.pointing_model
+        if model is None:
+            return {}
+
+        hdr: dict[str, FitsHeaderEntry] = {}
+        if model.TYPE:
+            hdr["PMODTYPE"] = FitsHeaderEntry(model.TYPE, "Type of the active pointing model")
+        if model.ID:
+            hdr["PMODID"] = FitsHeaderEntry(model.ID, "ID of the active pointing model")
+        if model.SOURCE:
+            hdr["PMODSRC"] = FitsHeaderEntry(model.SOURCE, "Source of the pointing model (default/stored/mqtt)")
+        for name, value in model.TERMS.items():
+            keyword = f"PM_{name.upper()}"
+            if not _FITS_KEYWORD.match(keyword):
+                if name not in self._skipped_model_terms:
+                    self._skipped_model_terms.add(name)
+                    log.warning("Pointing model term %s does not fit a FITS keyword, not written to the header.", name)
+                continue
+            hdr[keyword] = FitsHeaderEntry(value, f"Pointing model term {name} [deg]")
+        return hdr
+
     async def start_pointing_series(self, **kwargs: Any) -> None:
         pass
 
@@ -433,6 +466,8 @@ class BrotBaseTelescope(
         tel = self.brot.telescope._telemetry
         hdr["PNTHAOF"] = FitsHeaderEntry(tel.POINTING.OFFSETS.HA, "Pointing model HA correction")
         hdr["PNTDCOF"] = FitsHeaderEntry(tel.POINTING.OFFSETS.DEC, "Pointing model Dec correction")
+
+        hdr.update(self._pointing_model_header())
 
         for name, value in self._temperature_readings.items():
             hdr[f"TEMP-{name.upper()}"] = FitsHeaderEntry(value, f"Temperature of {name} sensor [C]")
