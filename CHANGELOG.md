@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Entries for releases before this file existed were generated from commit subjects.
 
+## [Unreleased]
+
+### Added
+
+- FITS card `DEROTOFF`: the derotator offset in degrees on top of the tracking angle. pyobs-core adds it to `POSANG` and
+  the PC matrix. Needs the pybrotlib release with `offset_derot`.
+
 ## [2.8.0] - 2026-12-18
 
 ### Added
