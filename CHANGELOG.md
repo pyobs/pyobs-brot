@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Entries for releases before this file existed were generated from commit subjects.
 
+## [Unreleased]
+
+### Added
+
+- FITS cards for the pointing model the PLC reports as active (`PMODTYPE`, `PMODID`, `PMODSRC` and one `PM_<TERM>` card
+  per term in degrees), so every frame records which model it was taken with. Only written if the PLC publishes the
+  model, needs pybrotlib 1.8.0.
+
 ## [2.6.1] - 2026-12-07
 
 ### Fixed
