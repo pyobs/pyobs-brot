@@ -588,6 +588,16 @@ class BrotAltAzTelescope(BrotBaseTelescope, IOffsetsAltAz, IPointingSeries):
         BrotBaseTelescope.__init__(self, **kwargs)
         self._pointing_log = None if pointing_file is None else CsvPublisher(pointing_file)
 
+    async def _update(self) -> None:
+        await super()._update()
+
+        # The PLC clears the offsets on a new target. Callers add their correction to the published offsets, so these
+        # have to follow the telemetry and not just the last set_offsets_altaz().
+        if self.mqtt.plc_online is False:
+            return
+        axes = self.brot.telescope._telemetry.POSITION.INSTRUMENTAL
+        await self.comm.set_state(IOffsetsAltAz, AltAzOffsetState(alt=axes.ALT.OFFSET, az=axes.AZ.OFFSET))
+
     @timeout(120)
     async def set_offsets_altaz(self, dalt: float, daz: float, **kwargs: Any) -> None:
         alt_offset = dalt * 3600
