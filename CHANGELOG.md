@@ -9,6 +9,13 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+### Fixed
+
+- A move now fails after 5 minutes instead of waiting forever if the PLC never leaves its slewing state, and a new
+  motion command aborts it. Before, only a restart of the module freed the telescope.
+- `move_altaz` did not wait for the telescope to arrive: the motion states were matched as a sequence, so any state
+  counted as an error after 5 s and the move returned.
+
 ### Added
 
 - FITS card `DEROTOFF`: the derotator offset in degrees on top of the tracking angle. pyobs-core adds it to `POSANG` and
