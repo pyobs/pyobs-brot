@@ -2,6 +2,7 @@ import asyncio
 import logging
 import re
 import time
+from collections.abc import Coroutine
 from typing import Any
 
 import numpy as np
@@ -59,6 +60,9 @@ SETTLE_DELAY = 2.0
 
 # TELESCOPE.MOTION_STATE while slewing
 SLEWING_STATE = 1.0
+
+# seconds after which waiting for a move to finish is given up
+MOVE_TIMEOUT = 5 * 60.0
 
 
 class BrotBaseTelescope(
@@ -264,7 +268,7 @@ class BrotBaseTelescope(
         await asyncio.sleep(2)
         while True:
             match self.brot.telescope._telemetry.TELESCOPE.MOTION_STATE:
-                case 0.0, 1.0:
+                case 0.0 | 1.0:
                     pass
                 case 8.0:
                     return
@@ -276,21 +280,64 @@ class BrotBaseTelescope(
             await check_settling_alive(self.mqtt)
             await asyncio.sleep(1)
 
-    @timeout(5 * 60)
-    async def _move_radec(self, ra: float, dec: float, abort_event: asyncio.Event) -> None:
-        await self.brot.telescope.track(ra, dec)
-        await asyncio.sleep(10)
-        await self._wait_for_tracking()
+    async def _wait_for_move(self, move: Coroutine[Any, Any, None], abort_event: asyncio.Event) -> None:
+        """Run a move until it is done, gets aborted or takes longer than MOVE_TIMEOUT.
 
-    @timeout(120)
+        The PLC does not always leave its slewing state, and @timeout only tells remote callers how long to wait, so
+        without this the move would hold the motion lock until the module is restarted.
+
+        Args:
+            move: Coroutine that sends the command and returns once the telescope has arrived.
+            abort_event: Set by the next motion command, which is waiting for the lock.
+
+        Raises:
+            AbortedError: If another motion command took over.
+            MoveError: If the move did not finish in time.
+        """
+        move_task = asyncio.create_task(move)
+        abort_task = asyncio.create_task(abort_event.wait())
+        try:
+            done, _ = await asyncio.wait(
+                {move_task, abort_task}, timeout=MOVE_TIMEOUT, return_when=asyncio.FIRST_COMPLETED
+            )
+        finally:
+            move_task.cancel()
+            abort_task.cancel()
+            # let the move unwind before the lock is released
+            await asyncio.gather(move_task, abort_task, return_exceptions=True)
+
+        if move_task in done:
+            move_task.result()
+        elif abort_task in done:
+            raise exc.AbortedError("Move was aborted by another motion command.")
+        else:
+            raise exc.MoveError(
+                f"Move did not finish within {MOVE_TIMEOUT:.0f}s, "
+                f"motion state {self.brot.telescope._telemetry.TELESCOPE.MOTION_STATE}."
+            )
+
+    async def _move_radec(self, ra: float, dec: float, abort_event: asyncio.Event) -> None:
+        async def move() -> None:
+            await self.brot.telescope.track(ra, dec)
+            await asyncio.sleep(10)
+            await self._wait_for_tracking()
+
+        await self._wait_for_move(move(), abort_event)
+
     async def _move_altaz(self, alt: float, az: float, abort_event: asyncio.Event) -> None:
-        await self.brot.telescope.move(alt, az)
-        await asyncio.sleep(5)
+        async def move() -> None:
+            await self.brot.telescope.move(alt, az)
+            await asyncio.sleep(5)
+            await self._wait_for_position()
+
+        await self._wait_for_move(move(), abort_event)
+
+    async def _wait_for_position(self) -> None:
         while True:
             match self.brot.telescope._telemetry.TELESCOPE.MOTION_STATE:
-                case 0.0, 1.0:
-                    break
-                case 1.0, 8.0:
+                case 0.0:
+                    return
+                case 1.0 | 8.0:
                     pass
                 case _:
                     await self._change_motion_status(MotionStatus.ERROR)

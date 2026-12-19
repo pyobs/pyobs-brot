@@ -12,6 +12,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from pyobs.interfaces import IFocuser, IOffsetsRaDec
 from pyobs.modules.telescope.basetelescope import BaseTelescope
+from pyobs.utils import exceptions as exc
+from pyobs.utils.enums import MotionStatus
 
 from pyobs_brot import BrotRaDecTelescope
 from pyobs_brot.brottelescope import BrotAltAzTelescope
@@ -503,3 +505,82 @@ async def test_radec_fits_header_has_pointing_model_cards() -> None:
 
     assert header["PM_AOFF"].value == 0.5
     assert header["PMODSRC"].value == "stored"
+
+
+def _moving_telescope(motion_state: float) -> BrotAltAzTelescope:
+    telescope = _altaz_telescope(_altaz_settle_telemetry(motion_state=motion_state))
+    telescope.brot.telescope.track = AsyncMock()  # type: ignore[method-assign]
+    telescope.brot.telescope.move = AsyncMock()  # type: ignore[method-assign]
+    telescope._change_motion_status = AsyncMock()  # type: ignore[method-assign]
+    return telescope
+
+
+@pytest.fixture
+def fast_moves(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Skip the waits before and between polls, and pretend the telemetry is fresh."""
+    sleep = asyncio.sleep
+
+    async def no_sleep(seconds: float) -> None:
+        await sleep(0.001)
+
+    monkeypatch.setattr("pyobs_brot.brottelescope.asyncio.sleep", no_sleep)
+    monkeypatch.setattr("pyobs_brot.brottelescope.check_settling_alive", AsyncMock())
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fast_moves")
+@pytest.mark.parametrize("move", ["_move_radec", "_move_altaz"])
+async def test_move_times_out_if_plc_stays_slewing(move: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("pyobs_brot.brottelescope.MOVE_TIMEOUT", 0.05)
+    telescope = _moving_telescope(1.0)
+
+    with pytest.raises(exc.MoveError, match="did not finish"):
+        await asyncio.wait_for(getattr(telescope, move)(45.0, 90.0, asyncio.Event()), 2.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fast_moves")
+@pytest.mark.parametrize("move", ["_move_radec", "_move_altaz"])
+async def test_move_is_aborted_by_abort_event(move: str) -> None:
+    telescope = _moving_telescope(1.0)
+    abort = asyncio.Event()
+    task = asyncio.create_task(getattr(telescope, move)(45.0, 90.0, abort))
+    await asyncio.wait([task], timeout=0.05)
+    assert not task.done()
+
+    abort.set()
+
+    with pytest.raises(exc.AbortedError):
+        await asyncio.wait_for(task, 2.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fast_moves")
+async def test_move_altaz_waits_until_stopped() -> None:
+    telescope = _moving_telescope(1.0)
+    task = asyncio.create_task(telescope._move_altaz(45.0, 90.0, asyncio.Event()))
+    await asyncio.wait([task], timeout=0.05)
+    assert not task.done()
+
+    telescope.brot.telescope._telemetry.TELESCOPE.MOTION_STATE = 0.0
+
+    await asyncio.wait_for(task, 2.0)
+    telescope._change_motion_status.assert_not_awaited()  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fast_moves")
+async def test_move_radec_returns_once_tracking() -> None:
+    telescope = _moving_telescope(8.0)
+
+    await asyncio.wait_for(telescope._move_radec(45.0, 20.0, asyncio.Event()), 2.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fast_moves")
+async def test_move_altaz_sets_error_on_unknown_state() -> None:
+    telescope = _moving_telescope(-1.0)
+
+    await asyncio.wait_for(telescope._move_altaz(45.0, 90.0, asyncio.Event()), 2.0)
+
+    telescope._change_motion_status.assert_awaited_once_with(MotionStatus.ERROR)  # type: ignore[attr-defined]
