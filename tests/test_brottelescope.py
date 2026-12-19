@@ -584,3 +584,28 @@ async def test_move_altaz_sets_error_on_unknown_state() -> None:
     await asyncio.wait_for(telescope._move_altaz(45.0, 90.0, asyncio.Event()), 2.0)
 
     telescope._change_motion_status.assert_awaited_once_with(MotionStatus.ERROR)  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_published_altaz_offsets_follow_telemetry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The PLC clears the offsets on a new target, the published state must not keep the old ones."""
+    monkeypatch.setattr("pyobs_brot.brottelescope.BrotBaseTelescope._update", AsyncMock())
+    telescope = _altaz_telescope(_altaz_settle_telemetry(0.1, 0.2))
+
+    await telescope._update()
+    telescope.brot.telescope._telemetry = _altaz_settle_telemetry(0.0, 0.0)
+    await telescope._update()
+
+    states = [c.args[1] for c in telescope.comm.set_state.await_args_list]  # type: ignore[attr-defined]
+    assert [(s.alt, s.az) for s in states] == [(0.1, 0.2), (0.0, 0.0)]
+
+
+@pytest.mark.asyncio
+async def test_published_altaz_offsets_unchanged_while_plc_offline(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("pyobs_brot.brottelescope.BrotBaseTelescope._update", AsyncMock())
+    telescope = _altaz_telescope(_altaz_settle_telemetry(0.1, 0.2))
+    telescope.mqtt = MagicMock(plc_online=False)
+
+    await telescope._update()
+
+    telescope.comm.set_state.assert_not_awaited()  # type: ignore[attr-defined]

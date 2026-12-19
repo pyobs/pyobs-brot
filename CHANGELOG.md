@@ -11,6 +11,8 @@ Entries for releases before this file existed were generated from commit subject
 
 ### Fixed
 
+- The published alt/az offsets kept the value of the previous target, although the PLC clears its offsets on a new one.
+  Acquisition added its first correction to that stale value and overshot by it.
 - A move now fails after 5 minutes instead of waiting forever if the PLC never leaves its slewing state, and a new
   motion command aborts it. Before, only a restart of the module freed the telescope.
 - `move_altaz` did not wait for the telescope to arrive: the motion states were matched as a sequence, so any state
