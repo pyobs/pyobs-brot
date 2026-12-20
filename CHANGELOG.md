@@ -20,6 +20,8 @@ Entries for releases before this file existed were generated from commit subject
 
 ### Added
 
+- FITS card `TEL-DERO`: the absolute derotator angle in degrees (`POSITION.INSTRUMENTAL.DEROT.CURRPOS`). Needs the
+  pybrotlib release with `derot_angle` and a PLC that publishes the angle, otherwise it reads 0.0.
 - FITS card `DEROTOFF`: the derotator offset in degrees on top of the tracking angle. pyobs-core adds it to `POSANG` and
   the PC matrix. Needs the pybrotlib release with `offset_derot`.
 
