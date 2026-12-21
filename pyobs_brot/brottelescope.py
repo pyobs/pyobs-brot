@@ -40,7 +40,7 @@ from pyobs.utils.enums import MotionStatus
 from pyobs.utils.publisher import CsvPublisher
 from pyobs.utils.time import Time
 
-from ._settle import RefusalCheck, check_settling_alive, refusal_check, wait_until_settled
+from ._settle import RefusalCheck, check_not_local, check_settling_alive, refusal_check, wait_until_settled
 from ._weather import build_weather_publisher
 
 log = logging.getLogger(__name__)
@@ -660,6 +660,8 @@ class BrotBaseTelescope(
             case TelescopeStatus.ERROR:
                 await self._error_state("Telescope can not be parked, it has errors.")
                 raise exc.ParkError("Telescope can not be parked, it has errors.")
+
+        check_not_local(self.brot.telescope._telemetry, exc.ParkError)
 
         log.info("Parking telescope...")
         refused = refusal_check(self.mqtt, "park", exc.ParkError)
