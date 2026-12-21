@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Entries for releases before this file existed were generated from commit subjects.
 
+## [Unreleased]
+
+### Changed
+
+- `BrotAltAzDerotatorTelescope.set_rotation()` waits for the PLC's applied derotator offset and target distance when it
+  publishes them (MONETcommon >= 0.41.0), instead of a time computed from `derotator_offset_rate`. Older PLCs keep the
+  computed wait. An offset the PLC refuses (out of the derotator's reach during the track) now fails with a clear
+  `MoveError`. `DEROTOFF` is the applied offset when published, so the WCS is right during a ramp. Needs pybrotlib
+  1.11.0.
+
 ## [2.12.0] - 2026-12-21
 
 ### Added

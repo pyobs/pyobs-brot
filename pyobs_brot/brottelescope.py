@@ -82,6 +82,13 @@ DEROT_RAMP_MARGIN = 5.0
 # a derotator offset counts as reported if the telemetry is within this of the commanded value [deg]
 DEROT_OFFSET_TOLERANCE = 1e-3
 
+# with the PLC's derotator feedback (MONETcommon >= 0.41.0): the derotator counts as settled if the applied offset is
+# the commanded one and it is within this of its target [deg]
+DEROT_SETTLE_TOLERANCE = 0.01
+
+# with the PLC's derotator feedback: waiting for the ramp is given up after this factor times the computed ramp time
+DEROT_RAMP_TIMEOUT_FACTOR = 1.5
+
 
 async def calc_set_focus_timeout(telescope: "BrotBaseTelescope", focus: float, **kwargs: Any) -> float:
     """Timeout for set_focus(): the expected duration of the move, plus some time for the caller."""
@@ -95,8 +102,8 @@ async def calc_set_focus_offset_timeout(telescope: "BrotBaseTelescope", offset: 
 
 
 async def calc_set_rotation_timeout(telescope: "BrotAltAzDerotatorTelescope", angle: float, **kwargs: Any) -> float:
-    """Timeout for set_rotation(): the expected duration of the offset ramp, plus some time for the caller."""
-    return telescope._derotator_ramp_time(angle) + DEROT_ACCEPT_TIMEOUT + 10.0
+    """Timeout for set_rotation(): the longest wait for the offset ramp, plus some time for the caller."""
+    return telescope._derotator_wait_time(angle) + DEROT_ACCEPT_TIMEOUT + 10.0
 
 
 class BrotBaseTelescope(
@@ -859,43 +866,81 @@ class BrotAltAzDerotatorTelescope(BrotAltAzTelescope, IRotation):
         delta = abs(angle - float(self.brot.telescope.offset_derot))
         return delta / self.derotator_offset_rate + DEROT_RAMP_MARGIN
 
+    def _derotator_wait_time(self, angle: float) -> float:
+        """Longest time set_rotation() waits for the ramp: the computed ramp time without the PLC's feedback, some
+        more with it, since then it waits for the real end of the ramp."""
+        ramp = self._derotator_ramp_time(angle)
+        if ramp > 0.0 and self.brot.telescope.has_derot_feedback:
+            return DEROT_RAMP_TIMEOUT_FACTOR * ramp + DEROT_RAMP_MARGIN
+        return ramp
+
+    def _derotator_settled(self, angle: float) -> bool:
+        tel = self.brot.telescope
+        return (
+            abs(float(tel.offset_derot_applied) - angle) <= DEROT_OFFSET_TOLERANCE
+            and float(tel.derot_target_distance) <= DEROT_SETTLE_TOLERANCE
+        )
+
     @timeout(calc_set_rotation_timeout)
     async def set_rotation(self, angle: float, **kwargs: Any) -> None:
         """Sets the derotator offset on top of the tracked angle.
 
-        While tracking, this waits for the PLC to ramp to the new offset. The time is computed from
-        derotator_offset_rate, since the telemetry only reports the requested offset (MONETcommon#338). An offset
-        outside the derotator's range ends the track when the ramp gets there (MONETcommon#339).
+        While tracking, this waits for the PLC to ramp to the new offset. If the PLC publishes the applied offset and
+        the derotator's target distance (MONETcommon >= 0.41.0), it waits for those; otherwise for a time computed
+        from derotator_offset_rate. Such a PLC also refuses an offset the derotator can't reach during the track.
 
         Raises:
             ValueError: If the angle is outside +-360 deg.
-            MoveError: If the PLC does not report the new offset.
+            MoveError: If the PLC refuses or does not report the new offset, or the ramp does not finish in time.
         """
         if not -360.0 <= angle <= 360.0:
             raise ValueError(f"Derotator offset {angle} outside +-360 deg.")
 
+        tel = self.brot.telescope
+        tracking = tel.motion_state == MotionState.TRACKING
+        feedback = tel.has_derot_feedback
+        old = float(tel.offset_derot)
         ramp = self._derotator_ramp_time(angle)
         log.info("Setting derotator offset to %.3f deg...", angle)
         await self._change_motion_status(MotionStatus.SLEWING, interface="IRotation")
         try:
-            await self.brot.telescope.set_offset_derot(angle)
+            await tel.set_offset_derot(angle)
             try:
                 await asyncio.wait_for(
                     wait_until_settled(
-                        lambda: abs(float(self.brot.telescope.offset_derot) - angle) <= DEROT_OFFSET_TOLERANCE,
+                        lambda: abs(float(tel.offset_derot) - angle) <= DEROT_OFFSET_TOLERANCE,
                         self.mqtt,
-                        resend=lambda: self.brot.telescope.set_offset_derot(angle),
+                        resend=lambda: tel.set_offset_derot(angle),
                     ),
                     DEROT_ACCEPT_TIMEOUT,
                 )
             except TimeoutError:
+                if feedback and tracking and abs(float(tel.offset_derot) - old) <= DEROT_OFFSET_TOLERANCE:
+                    raise exc.MoveError(
+                        f"PLC refused the derotator offset {angle:.3f} deg: out of the derotator's reach during "
+                        f"this track (see the PLC log)."
+                    ) from None
                 raise exc.MoveError("PLC did not report the new derotator offset.") from None
 
-            # wait for the ramp
-            deadline = time.monotonic() + ramp
-            while time.monotonic() < deadline:
-                await check_settling_alive(self.mqtt)
-                await asyncio.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
+            if tracking and feedback:
+                # wait for the PLC to report the end of the ramp
+                timeout = self._derotator_wait_time(angle)
+                try:
+                    await asyncio.wait_for(
+                        wait_until_settled(lambda: self._derotator_settled(angle), self.mqtt), timeout
+                    )
+                except TimeoutError:
+                    raise exc.MoveError(
+                        f"Derotator did not settle within {timeout:.0f} s: applied offset "
+                        f"{float(tel.offset_derot_applied):.3f} deg, {float(tel.derot_target_distance):.3f} deg "
+                        f"from target."
+                    ) from None
+            else:
+                # no feedback from the PLC (or not tracking, then ramp is 0): wait for the computed ramp time
+                deadline = time.monotonic() + ramp
+                while time.monotonic() < deadline:
+                    await check_settling_alive(self.mqtt)
+                    await asyncio.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
         except Exception:
             await self._change_motion_status(MotionStatus.ERROR, interface="IRotation")
             raise
@@ -925,7 +970,10 @@ class BrotAltAzDerotatorTelescope(BrotAltAzTelescope, IRotation):
         self, namespaces: list[str] | None = None, sender: str = "", **kwargs: Any
     ) -> dict[str, FitsHeaderEntry]:
         hdr = await BrotAltAzTelescope.get_fits_header_before(self, namespaces=namespaces, sender=sender, **kwargs)
-        hdr["DEROTOFF"] = FitsHeaderEntry(self.brot.telescope.offset_derot, "Derotator offset [deg]")
+        # the offset in the setpoint: differs from the requested one during a ramp, published since MONETcommon 0.41.0
+        tel = self.brot.telescope
+        derotoff = tel.offset_derot_applied if tel.has_derot_feedback else tel.offset_derot
+        hdr["DEROTOFF"] = FitsHeaderEntry(derotoff, "Derotator offset [deg]")
         hdr["TEL-DERO"] = FitsHeaderEntry(self.brot.telescope.derot_angle, "Derotator angle [deg]")
         return self._filter_fits_namespace(hdr, sender=sender, namespaces=namespaces, **kwargs)
 

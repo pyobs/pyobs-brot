@@ -14,9 +14,10 @@ from pyobs_brot.brottelescope import BrotAltAzDerotatorTelescope, BrotAltAzTeles
 
 
 def _telemetry(offset: float = 0.0, currpos: float = 0.0, motion_state: float = 0.0) -> Any:
+    derot = SimpleNamespace(OFFSET=offset, CURRPOS=currpos, OFFSET_APPLIED=offset, TARGETDISTANCE=0.0)
     return SimpleNamespace(
         TELESCOPE=SimpleNamespace(MOTION_STATE=motion_state, READY_STATE=1.0),
-        POSITION=SimpleNamespace(INSTRUMENTAL=SimpleNamespace(DEROT=SimpleNamespace(OFFSET=offset, CURRPOS=currpos))),
+        POSITION=SimpleNamespace(INSTRUMENTAL=SimpleNamespace(DEROT=derot)),
     )
 
 
@@ -154,3 +155,113 @@ async def test_update_publishes_rotation_state(monkeypatch: pytest.MonkeyPatch) 
     assert interface is IRotation
     assert state.rotation == pytest.approx(12.0)
     assert state.position == pytest.approx(-116.4)
+
+
+def _with_feedback(telescope: BrotAltAzDerotatorTelescope) -> Any:
+    """Pretend the PLC publishes the derotator feedback (MONETcommon >= 0.41.0); returns the DEROT telemetry."""
+    telescope.mqtt._received_fields.add("POSITION.INSTRUMENTAL.DEROT.TARGETDISTANCE")
+    return telescope.brot.telescope._telemetry.POSITION.INSTRUMENTAL.DEROT
+
+
+@pytest.fixture
+def fresh_telemetry(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("pyobs_brot._settle._check_alive", MagicMock())
+    monkeypatch.setattr("pyobs_brot._settle.DEFAULT_POLL_INTERVAL", 0.001)
+    monkeypatch.setattr("pyobs_brot.brottelescope.check_settling_alive", AsyncMock())
+
+
+def test_feedback_detected() -> None:
+    telescope = _telescope()
+    assert not telescope.brot.telescope.has_derot_feedback
+    _with_feedback(telescope)
+    assert telescope.brot.telescope.has_derot_feedback
+
+
+def test_wait_time_with_feedback_allows_slower_ramp() -> None:
+    telescope = _telescope(offset=0.0, tracking=True)
+    assert telescope._derotator_wait_time(10.0) == pytest.approx(25.0)
+    _with_feedback(telescope)
+    assert telescope._derotator_wait_time(10.0) == pytest.approx(1.5 * 25.0 + 5.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fresh_telemetry")
+async def test_set_rotation_waits_for_plc_feedback(monkeypatch: pytest.MonkeyPatch) -> None:
+    telescope = _telescope(offset=0.0, tracking=True)
+    derot = _with_feedback(telescope)
+
+    async def set_offset_derot(value: float) -> None:
+        # requested offset reported at once, the ramp still to come
+        derot.OFFSET = value
+        derot.TARGETDISTANCE = abs(value - derot.OFFSET_APPLIED)
+
+    telescope.brot.telescope.set_offset_derot = AsyncMock(side_effect=set_offset_derot)  # type: ignore[method-assign]
+    task = asyncio.create_task(telescope.set_rotation(20.0))
+    await asyncio.sleep(0.05)
+    assert not task.done()
+
+    # ramp ends
+    derot.OFFSET_APPLIED = 20.0
+    derot.TARGETDISTANCE = 0.001
+    await asyncio.wait_for(task, 2.0)
+    assert telescope.motion_status("IRotation") != MotionStatus.ERROR
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fresh_telemetry")
+async def test_set_rotation_feedback_not_tracking_returns_at_once() -> None:
+    telescope = _telescope(offset=0.0, tracking=False)
+    derot = _with_feedback(telescope)
+    derot.TARGETDISTANCE = 50.0  # irrelevant while not tracking
+
+    await asyncio.wait_for(telescope.set_rotation(20.0), 2.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fresh_telemetry")
+async def test_set_rotation_refused_by_plc(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("pyobs_brot.brottelescope.DEROT_ACCEPT_TIMEOUT", 0.05)
+    telescope = _telescope(offset=5.0, tracking=True)
+    _with_feedback(telescope)
+    telescope.brot.telescope.set_offset_derot = AsyncMock()  # type: ignore[method-assign]  # refused: OFFSET stays
+
+    with pytest.raises(exc.MoveError, match="refused"):
+        await telescope.set_rotation(200.0)
+    assert telescope.motion_status("IRotation") == MotionStatus.ERROR
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fresh_telemetry")
+async def test_set_rotation_without_feedback_not_reported_is_not_called_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("pyobs_brot.brottelescope.DEROT_ACCEPT_TIMEOUT", 0.05)
+    telescope = _telescope(offset=5.0, tracking=True)
+    telescope.brot.telescope.set_offset_derot = AsyncMock()  # type: ignore[method-assign]
+
+    with pytest.raises(exc.MoveError, match="did not report"):
+        await telescope.set_rotation(200.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fresh_telemetry")
+async def test_set_rotation_fails_if_ramp_does_not_finish(monkeypatch: pytest.MonkeyPatch) -> None:
+    telescope = _telescope(offset=0.0, tracking=True)
+    derot = _with_feedback(telescope)
+    derot.TARGETDISTANCE = 10.0
+    monkeypatch.setattr(telescope, "_derotator_wait_time", lambda angle: 0.05)
+
+    with pytest.raises(exc.MoveError, match="did not settle"):
+        await telescope.set_rotation(10.0)
+
+
+@pytest.mark.asyncio
+async def test_fits_derotoff_is_applied_offset_with_feedback(monkeypatch: pytest.MonkeyPatch) -> None:
+    telescope = _telescope(offset=40.0)
+    derot = _with_feedback(telescope)
+    derot.OFFSET_APPLIED = 12.5
+    monkeypatch.setattr(BrotAltAzTelescope, "get_fits_header_before", AsyncMock(return_value={}))
+
+    header = await telescope.get_fits_header_before()
+
+    assert header["DEROTOFF"].value == pytest.approx(12.5)
