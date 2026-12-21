@@ -12,7 +12,7 @@ from pyobs.modules.roof.basedome import BaseDome
 from pyobs.utils import exceptions as exc
 from pyobs.utils.enums import MotionStatus
 
-from ._settle import check_settling_alive
+from ._settle import check_settling_alive, refusal_check
 
 log = logging.getLogger(__name__)
 
@@ -97,6 +97,8 @@ class BrotDome(BaseDome, IDome):
 
         await self._change_motion_status(MotionStatus.INITIALIZING)
 
+        # key on Local: nothing was started and the dome is fine, so not an InitError
+        refused = refusal_check(self.mqtt, "dome_open", exc.InitError, local_error=exc.InitRefusedError)
         await self.brot.dome.open()
         while True:
             match self.brot.dome.shutter:
@@ -105,8 +107,9 @@ class BrotDome(BaseDome, IDome):
                     break
                 case _:
                     pass
-            await check_settling_alive(self.mqtt)
+            await check_settling_alive(self.mqtt, refused=refused)
             await asyncio.sleep(1)
+        refused = refusal_check(self.mqtt, "dome_track", exc.InitError, local_error=exc.InitRefusedError)
         await self.brot.dome.start_tracking()
         while True:
             match self.brot.dome.status:
@@ -118,7 +121,7 @@ class BrotDome(BaseDome, IDome):
                     raise exc.InitError("Dome entered error state while starting tracking.")
                 case _:
                     pass
-            await check_settling_alive(self.mqtt)
+            await check_settling_alive(self.mqtt, refused=refused)
             await asyncio.sleep(1)
         await self._change_motion_status(MotionStatus.POSITIONED)
         await self.comm.send_event(RoofOpenedEvent())
@@ -133,6 +136,7 @@ class BrotDome(BaseDome, IDome):
 
         await self._change_motion_status(MotionStatus.PARKING)
         await self.comm.send_event(RoofClosingEvent())
+        refused = refusal_check(self.mqtt, "dome_track", exc.ParkError)
         await self.brot.dome.stop_tracking()
         while True:
             match self.brot.dome.status:
@@ -143,8 +147,9 @@ class BrotDome(BaseDome, IDome):
                     raise exc.ParkError("Dome entered error state while stopping tracking.")
                 case _:
                     break
-            await check_settling_alive(self.mqtt)
+            await check_settling_alive(self.mqtt, refused=refused)
             await asyncio.sleep(1)
+        refused = refusal_check(self.mqtt, "dome_close", exc.ParkError)
         await self.brot.dome.close()
         while True:
             match self.brot.dome.shutter:
@@ -153,8 +158,9 @@ class BrotDome(BaseDome, IDome):
                     break
                 case _:
                     pass
-            await check_settling_alive(self.mqtt)
+            await check_settling_alive(self.mqtt, refused=refused)
             await asyncio.sleep(1)
+        refused = refusal_check(self.mqtt, "dome_park", exc.ParkError)
         await self.brot.dome.park()
         while True:
             match self.brot.dome.status:
@@ -166,7 +172,7 @@ class BrotDome(BaseDome, IDome):
                     raise exc.ParkError("Dome entered error state while parking.")
                 case _:
                     pass
-            await check_settling_alive(self.mqtt)
+            await check_settling_alive(self.mqtt, refused=refused)
             await asyncio.sleep(1)
         await self._change_motion_status(MotionStatus.PARKED)
 

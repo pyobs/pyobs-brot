@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import math
 import re
 import time
 from collections.abc import Awaitable, Callable, Coroutine
@@ -39,7 +40,7 @@ from pyobs.utils.enums import MotionStatus
 from pyobs.utils.publisher import CsvPublisher
 from pyobs.utils.time import Time
 
-from ._settle import check_settling_alive, wait_until_settled
+from ._settle import RefusalCheck, check_settling_alive, refusal_check, wait_until_settled
 from ._weather import build_weather_publisher
 
 log = logging.getLogger(__name__)
@@ -318,7 +319,7 @@ class BrotBaseTelescope(
             log.error(mess)
         await self._change_motion_status(MotionStatus.ERROR)
 
-    async def _wait_for_tracking(self) -> None:
+    async def _wait_for_tracking(self, refused: RefusalCheck | None = None) -> None:
         await asyncio.sleep(2)
         while True:
             match self.brot.telescope._telemetry.TELESCOPE.MOTION_STATE:
@@ -331,7 +332,7 @@ class BrotBaseTelescope(
                     return
                 case _:
                     pass
-            await check_settling_alive(self.mqtt)
+            await check_settling_alive(self.mqtt, refused=refused)
             await asyncio.sleep(1)
 
     async def _wait_for_move(self, move: Coroutine[Any, Any, None], abort_event: asyncio.Event) -> None:
@@ -372,21 +373,31 @@ class BrotBaseTelescope(
 
     async def _move_radec(self, ra: float, dec: float, abort_event: asyncio.Event) -> None:
         async def move() -> None:
+            refused = refusal_check(self.mqtt, "track", exc.MoveError)
             await self.brot.telescope.track(ra, dec)
-            await asyncio.sleep(10)
-            await self._wait_for_tracking()
+            await self._sleep_unless_refused(10, refused)
+            await self._wait_for_tracking(refused)
 
         await self._wait_for_move(move(), abort_event)
 
     async def _move_altaz(self, alt: float, az: float, abort_event: asyncio.Event) -> None:
         async def move() -> None:
+            refused = refusal_check(self.mqtt, "slew", exc.MoveError)
             await self.brot.telescope.move(alt, az)
-            await asyncio.sleep(5)
-            await self._wait_for_position()
+            await self._sleep_unless_refused(5, refused)
+            await self._wait_for_position(refused)
 
         await self._wait_for_move(move(), abort_event)
 
-    async def _wait_for_position(self) -> None:
+    async def _sleep_unless_refused(self, seconds: float, refused: RefusalCheck) -> None:
+        """Sleep, but raise as soon as the PLC refuses the command (it answers within a second)."""
+        # in steps, not against the clock, so that tests can replace asyncio.sleep
+        for _ in range(math.ceil(seconds / 0.5)):
+            refused()
+            await asyncio.sleep(0.5)
+        refused()
+
+    async def _wait_for_position(self, refused: RefusalCheck | None = None) -> None:
         while True:
             match self.brot.telescope._telemetry.TELESCOPE.MOTION_STATE:
                 case 0.0:
@@ -396,7 +407,7 @@ class BrotBaseTelescope(
                 case _:
                     await self._change_motion_status(MotionStatus.ERROR)
                     return
-            await check_settling_alive(self.mqtt)
+            await check_settling_alive(self.mqtt, refused=refused)
             await asyncio.sleep(1)
 
     async def _set_tracking_rate(self, ra_rate: float, dec_rate: float) -> None:
@@ -435,15 +446,20 @@ class BrotBaseTelescope(
             if ready_state != 1.0:
                 raise exc.MoveError(f"Cannot move focus, telescope is not ready (READY_STATE={ready_state}).")
             deadline = self._focus_move_time(target)
+            refused = refusal_check(self.mqtt, "focus", exc.MoveError)
             await self.brot.focus.set(target)
-            await self._wait_for_focus(target, deadline)
+            await self._wait_for_focus(target, deadline, refused)
         except BaseException:
             await self._change_motion_status(MotionStatus.ERROR, interface="IFocuser")
             raise
         self._focus_target = target
 
     async def _settle_offsets(
-        self, axes: tuple[str, str], wanted: tuple[float, float], resend: Callable[[], Awaitable[None]]
+        self,
+        axes: tuple[str, str],
+        wanted: tuple[float, float],
+        resend: Callable[[], Awaitable[None]],
+        verbs: tuple[str, str],
     ) -> tuple[float, float]:
         """Send offsets and wait until the telemetry shows them and the telescope has settled.
 
@@ -455,13 +471,16 @@ class BrotBaseTelescope(
             axes: Names of the two axes in POSITION.INSTRUMENTAL, e.g. ("ALT", "AZ").
             wanted: Commanded offsets for these axes [deg], as published in the telemetry.
             resend: Sends both offsets to the PLC, called once now and again if the command seems to be lost.
+            verbs: The PLC command verbs `resend` sends, to fail at once if the PLC refuses them.
 
         Returns:
             The target distances of both axes [deg] when the offsets settled.
 
         Raises:
-            MoveError: If the offsets did not settle within OFFSET_TIMEOUT, or the telemetry stalled.
+            MoveError: If the offsets did not settle within OFFSET_TIMEOUT, the telemetry stalled or the PLC refused
+                them.
         """
+        refused = refusal_check(self.mqtt, verbs, exc.MoveError)
         await resend()
         await asyncio.sleep(1.0)
         start = time.monotonic()
@@ -513,7 +532,8 @@ class BrotBaseTelescope(
         try:
             try:
                 await asyncio.wait_for(
-                    wait_until_settled(settled, self.mqtt, resend=resend, poll_interval=0.1), timeout=OFFSET_TIMEOUT
+                    wait_until_settled(settled, self.mqtt, resend=resend, poll_interval=0.1, refused=refused),
+                    timeout=OFFSET_TIMEOUT,
                 )
             except TimeoutError:
                 raise exc.MoveError(f"Offsets did not settle within {OFFSET_TIMEOUT:.0f}s.") from None
@@ -531,14 +551,15 @@ class BrotBaseTelescope(
         )
         return state[2], state[3]
 
-    async def _wait_for_focus(self, target: float, deadline: float) -> None:
+    async def _wait_for_focus(self, target: float, deadline: float, refused: RefusalCheck | None = None) -> None:
         """Wait until M2 has arrived at `target` and stayed there for SETTLE_DELAY.
 
         The telemetry may still show the old target when this is called, so TARGETDISTANCE alone is not enough: the
         measured position has to be close to the target as well.
 
         Raises:
-            MoveError: If M2 did not arrive within `deadline` seconds, or the telemetry stalled.
+            MoveError: If M2 did not arrive within `deadline` seconds, the telemetry stalled or the PLC refused the
+                command (`refused`).
         """
         start = time.monotonic()
         last_log = start
@@ -566,6 +587,7 @@ class BrotBaseTelescope(
                     self.mqtt,
                     resend=lambda: self.brot.focus.set(target),
                     poll_interval=0.1,
+                    refused=refused,
                 ),
                 timeout=deadline,
             )
@@ -593,10 +615,13 @@ class BrotBaseTelescope(
 
         # a startup is already running: join it instead of requesting another one
         pending = self.brot.telescope._telemetry.TELESCOPE.READY_STATE in (0.7, 0.8)
+        refused: RefusalCheck | None = None
         if pending:
             log.info("Telescope is already initializing, waiting for it...")
         else:
             log.info("Initializing telescope...")
+            # key on Local: nothing was started and the telescope is fine, so not an InitError (core #1031)
+            refused = refusal_check(self.mqtt, "power", exc.InitError, local_error=exc.InitRefusedError)
             await self.brot.telescope.power_on()
         while True:
             match self.brot.telescope._telemetry.TELESCOPE.READY_STATE:
@@ -615,7 +640,7 @@ class BrotBaseTelescope(
                 case _:
                     # stale values right after the command, before the PLC reports 0.7
                     pass
-            await check_settling_alive(self.mqtt)
+            await check_settling_alive(self.mqtt, refused=refused)
             await asyncio.sleep(1)
 
     @timeout(180)
@@ -631,6 +656,7 @@ class BrotBaseTelescope(
                 raise exc.ParkError("Telescope can not be parked, it has errors.")
 
         log.info("Parking telescope...")
+        refused = refusal_check(self.mqtt, "park", exc.ParkError)
         await self.brot.telescope.park()
         while True:
             match self.brot.telescope._telemetry.TELESCOPE.READY_STATE:
@@ -642,7 +668,7 @@ class BrotBaseTelescope(
                     raise exc.ParkError("Error during parking of the telescope.")
                 case _:
                     pass
-            await check_settling_alive(self.mqtt)
+            await check_settling_alive(self.mqtt, refused=refused)
             await asyncio.sleep(1)
 
     @timeout(20)
@@ -734,7 +760,7 @@ class BrotRaDecTelescope(BrotBaseTelescope, IOffsetsRaDec):
             await self.brot.telescope.set_offset_ha(ha_offset)
             await self.brot.telescope.set_offset_dec(dec_offset)
 
-        await self._settle_offsets(("HA", "DEC"), (-dra, ddec), resend)
+        await self._settle_offsets(("HA", "DEC"), (-dra, ddec), resend, ("hourangleoffset", "declinationoffset"))
         await self.comm.set_state(IOffsetsRaDec, RaDecOffsetState(ra=dra, dec=ddec))
 
     async def get_fits_header_before(
@@ -791,7 +817,7 @@ class BrotAltAzTelescope(BrotBaseTelescope, IOffsetsAltAz, IPointingSeries):
             await self.brot.telescope.set_offset_alt(alt_offset)
             await self.brot.telescope.set_offset_az(az_offset)
 
-        await self._settle_offsets(("ALT", "AZ"), (dalt, daz), resend)
+        await self._settle_offsets(("ALT", "AZ"), (dalt, daz), resend, ("elevationoffset", "azimuthoffset"))
         await self.comm.set_state(IOffsetsAltAz, AltAzOffsetState(alt=dalt, az=daz))
 
     async def get_fits_header_before(
@@ -904,6 +930,7 @@ class BrotAltAzDerotatorTelescope(BrotAltAzTelescope, IRotation):
         log.info("Setting derotator offset to %.3f deg...", angle)
         await self._change_motion_status(MotionStatus.SLEWING, interface="IRotation")
         try:
+            refused = refusal_check(self.mqtt, "derotatoroffset", exc.MoveError)
             await tel.set_offset_derot(angle)
             try:
                 await asyncio.wait_for(
@@ -911,6 +938,7 @@ class BrotAltAzDerotatorTelescope(BrotAltAzTelescope, IRotation):
                         lambda: abs(float(tel.offset_derot) - angle) <= DEROT_OFFSET_TOLERANCE,
                         self.mqtt,
                         resend=lambda: tel.set_offset_derot(angle),
+                        refused=refused,
                     ),
                     DEROT_ACCEPT_TIMEOUT,
                 )
@@ -927,7 +955,7 @@ class BrotAltAzDerotatorTelescope(BrotAltAzTelescope, IRotation):
                 timeout = self._derotator_wait_time(angle)
                 try:
                     await asyncio.wait_for(
-                        wait_until_settled(lambda: self._derotator_settled(angle), self.mqtt), timeout
+                        wait_until_settled(lambda: self._derotator_settled(angle), self.mqtt, refused=refused), timeout
                     )
                 except TimeoutError:
                     raise exc.MoveError(
@@ -939,7 +967,7 @@ class BrotAltAzDerotatorTelescope(BrotAltAzTelescope, IRotation):
                 # no feedback from the PLC (or not tracking, then ramp is 0): wait for the computed ramp time
                 deadline = time.monotonic() + ramp
                 while time.monotonic() < deadline:
-                    await check_settling_alive(self.mqtt)
+                    await check_settling_alive(self.mqtt, refused=refused)
                     await asyncio.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
         except Exception:
             await self._change_motion_status(MotionStatus.ERROR, interface="IRotation")
