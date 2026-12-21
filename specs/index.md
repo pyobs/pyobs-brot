@@ -12,7 +12,7 @@ every repo it concerns. See `pyobs-core/CLAUDE.md`'s "Cross-repo docs" section.
   `BrotRaDecTelescope`/`BrotBaseTelescope` against a live BROT telescope (IAG50cm): offset scaling
   and lifetime, preemption, state mapping, error/power handling, DUT1 and multi-field commands.
   (Repos: pyobs-brot, pyBROT)
-- `plans/2026-12-21-command-refusals.md` — **implemented, not released**. Fail at once with the PLC's reason when
+- `plans/2026-12-21-command-refusals.md` — **implemented, pyobs-brot not released**. Fail at once with the PLC's reason when
   it refuses a command (cabinet key on Local: `InitRefusedError` for init, `ParkError`/`MoveError` otherwise)
   instead of timing out, using pybrotlib's new `Transport.last_refusal`. (Repos: pyobs-brot, pyBROT)
 

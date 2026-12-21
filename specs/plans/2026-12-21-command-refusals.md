@@ -1,7 +1,7 @@
 # Plan: fail at once when the PLC refuses a command (cabinet key on Local)
 
-Status: implemented (uncommitted, 2026-12-21), not released. Needs the unreleased pybrotlib with
-`Transport.last_refusal` (presumably 1.12.0). Not yet tested on MONET/N with the key on Local.
+Status: implemented (2026-12-21), pyobs-brot not yet released. Needs `pybrotlib>=1.12.0` (pinned). Not yet
+tested on MONET/N with the key on Local.
 
 Repos: pyobs-brot, pybrotlib (`BROTLib/pyBROT`, `specs/plans/2026-12-21-command-refusals.md`)
 
@@ -60,6 +60,7 @@ track/slew, focus, roof open/close, dome open.
 
 - [ ] Park on Local: keep `ParkError` (escalates, may alert) or add a "park refused" class to pyobs-core? Decision
   for Tim.
-- [ ] Release pybrotlib, then bump `pybrotlib>=` in `pyproject.toml` and `uv.lock`.
+- [x] Release pybrotlib (1.12.0), bump `pybrotlib>=1.12.0` in `pyproject.toml` and `uv.lock`.
+- [ ] Release pyobs-brot.
 - [ ] With MONETcommon#346: refuse `init()` up front and report `IReady` false with "key on Local".
 - [ ] Test on MONET/N with the key on Local.
