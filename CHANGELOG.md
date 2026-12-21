@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Entries for releases before this file existed were generated from commit subjects.
 
+## [2.14.0] - 2026-12-21
+
+### Changed
+
+- A command the PLC refuses now fails at once with the PLC's reason, instead of running into the timeout (up to 300 s).
+  With the cabinet key on Local, `init()` of telescope, roof and dome raises `InitRefusedError` (doesn't count towards
+  the motion-failure escalation), `park()` raises `ParkError` and moves, offsets, focus and derotator raise
+  `MoveError`. Track and slew also check during their initial wait. Needs pybrotlib 1.12.0.
+
 ## [2.13.0] - 2026-12-21
 
 ### Changed

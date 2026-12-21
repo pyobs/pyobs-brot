@@ -11,7 +11,7 @@ from pyobs.modules.roof.baseroof import BaseRoof
 from pyobs.utils import exceptions as exc
 from pyobs.utils.enums import MotionStatus
 
-from ._settle import wait_until_settled
+from ._settle import refusal_check, wait_until_settled
 
 log = logging.getLogger(__name__)
 
@@ -80,9 +80,12 @@ class BrotRoof(BaseRoof):
 
         await self._change_motion_status(MotionStatus.INITIALIZING)
 
-        # send open command
+        # send open command; key on Local: nothing was started and the roof is fine, so not an InitError
+        refused = refusal_check(self.mqtt, "dome_open", exc.InitError, local_error=exc.InitRefusedError)
         await self.brot.roof.open()
-        await wait_until_settled(lambda: self.brot.roof.status == RoofStatus.OPEN, self.mqtt, poll_interval=1.0)
+        await wait_until_settled(
+            lambda: self.brot.roof.status == RoofStatus.OPEN, self.mqtt, poll_interval=1.0, refused=refused
+        )
         log.info("Roof is open.")
 
         await self._change_motion_status(MotionStatus.POSITIONED)
@@ -100,8 +103,11 @@ class BrotRoof(BaseRoof):
         await self.comm.send_event(RoofClosingEvent())
 
         # close roof
+        refused = refusal_check(self.mqtt, "dome_close", exc.ParkError)
         await self.brot.roof.close()
-        await wait_until_settled(lambda: self.brot.roof.status == RoofStatus.CLOSED, self.mqtt, poll_interval=1.0)
+        await wait_until_settled(
+            lambda: self.brot.roof.status == RoofStatus.CLOSED, self.mqtt, poll_interval=1.0, refused=refused
+        )
         log.info("Roof is closed.")
 
         await self._change_motion_status(MotionStatus.PARKED)
