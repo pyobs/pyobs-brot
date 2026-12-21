@@ -58,6 +58,9 @@ FOCUS_TIMEOUT_MARGIN = 30.0
 # seconds between progress messages while waiting for offsets to settle
 SETTLE_LOG_INTERVAL = 5.0
 
+# telemetry arrives value by value, so sensors can be missing right after startup
+TEMPERATURE_SENSOR_GRACE = 60.0
+
 # alt/az offsets count as arrived if the telemetry is within this of the commanded value [deg]
 OFFSET_TOLERANCE = 0.5 / 3600.0
 
@@ -167,6 +170,7 @@ class BrotBaseTelescope(
         self.temperatures: dict[str, str] = {} if temperatures is None else temperatures
         self._missing_temperature_sensors: set[str] = set()
         self._temperature_readings: dict[str, float] = {}
+        self._temperature_check_after = time.monotonic() + TEMPERATURE_SENSOR_GRACE
         self.focus_offset = 0.0
         self.focus_speed = focus_speed
         # last commanded focus incl. offset, see _focus_position
@@ -304,7 +308,9 @@ class BrotBaseTelescope(
                 missing.append(f"{name} ({loc})")
 
         missing_set = set(missing)
-        if missing_set != self._missing_temperature_sensors:
+        if missing_set != self._missing_temperature_sensors and (
+            not missing_set or time.monotonic() >= self._temperature_check_after
+        ):
             if missing_set:
                 log.warning("Temperature sensor(s) not found in telemetry: %s", ", ".join(missing))
             else:
