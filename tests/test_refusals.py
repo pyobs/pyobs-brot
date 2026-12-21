@@ -189,3 +189,43 @@ async def test_dome_open_refused_on_local(monkeypatch: pytest.MonkeyPatch) -> No
     dome.brot.dome.open = _refusing(dome.mqtt, "dome_open")  # type: ignore[method-assign]
     with pytest.raises(exc.InitRefusedError, match="Local"):
         await asyncio.wait_for(dome.init(), 2.0)
+
+
+# --- key on Local according to telemetry
+
+
+@pytest.mark.asyncio
+async def test_telescope_park_sends_nothing_on_local() -> None:
+    scope = _telescope()
+    scope.brot.telescope._telemetry.TELESCOPE.READY_STATE = 1.0
+    scope.brot.telescope._telemetry.TELESCOPE.STATUS.LOCAL_MODE = 1
+    scope.brot.telescope.park = AsyncMock()  # type: ignore[method-assign]
+    with pytest.raises(exc.ParkError, match="Local"):
+        await scope.park()
+    scope.brot.telescope.park.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_roof_park_sends_nothing_on_local() -> None:
+    roof = BrotRoof(host="localhost", name="roof")
+    roof.brot.roof._telemetry.AUXILIARY.DOME.REALPOS = 1.0  # open
+    roof.brot.roof._telemetry.TELESCOPE.STATUS.LOCAL_MODE = 1
+    roof.brot.roof.close = AsyncMock()  # type: ignore[method-assign]
+    before = roof.motion_status()
+    with pytest.raises(exc.ParkError, match="Local"):
+        await roof.park()
+    roof.brot.roof.close.assert_not_called()
+    assert roof.motion_status() == before
+
+
+@pytest.mark.asyncio
+async def test_dome_park_sends_nothing_on_local() -> None:
+    dome = BrotDome(host="localhost", name="dome")
+    dome.brot.dome._telemetry.AUXILIARY.DOME.READY_STATE = 8.0  # tracking, not parked yet
+    dome.brot.dome._telemetry.TELESCOPE.STATUS.LOCAL_MODE = 1
+    dome.brot.dome.stop_tracking = AsyncMock()  # type: ignore[method-assign]
+    before = dome.motion_status()
+    with pytest.raises(exc.ParkError, match="Local"):
+        await dome.park()
+    dome.brot.dome.stop_tracking.assert_not_called()
+    assert dome.motion_status() == before

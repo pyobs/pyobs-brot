@@ -11,7 +11,7 @@ from pyobs.modules.roof.baseroof import BaseRoof
 from pyobs.utils import exceptions as exc
 from pyobs.utils.enums import MotionStatus
 
-from ._settle import refusal_check, wait_until_settled
+from ._settle import check_not_local, refusal_check, wait_until_settled
 
 log = logging.getLogger(__name__)
 
@@ -98,6 +98,7 @@ class BrotRoof(BaseRoof):
         elif self.brot.roof.status == RoofStatus.ERROR:
             await self._error_state("Roof is in error state. Cannot close.")
             raise exc.ParkError("Roof is in error state. Cannot close.")
+        check_not_local(self.brot.roof._telemetry, exc.ParkError)
 
         await self._change_motion_status(MotionStatus.PARKING)
         await self.comm.send_event(RoofClosingEvent())
