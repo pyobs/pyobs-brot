@@ -49,6 +49,9 @@ _FITS_KEYWORD = re.compile(r"^[A-Z0-9_-]{1,8}$")
 # focus axis counts as settled below this target distance [mm]
 MAX_FOCUS_TARGET_DISTANCE = 0.01
 
+# seconds added to the computed duration of a focus move, for slow telemetry and start-up of the move
+FOCUS_TIMEOUT_MARGIN = 30.0
+
 # seconds between progress messages while waiting for offsets to settle
 SETTLE_LOG_INTERVAL = 5.0
 
@@ -63,6 +66,17 @@ SLEWING_STATE = 1.0
 
 # seconds after which waiting for a move to finish is given up
 MOVE_TIMEOUT = 5 * 60.0
+
+
+async def calc_set_focus_timeout(telescope: "BrotBaseTelescope", focus: float, **kwargs: Any) -> float:
+    """Timeout for set_focus(): the expected duration of the move, plus some time for the caller."""
+    return telescope._focus_move_time(focus + telescope.focus_offset) + 10.0
+
+
+async def calc_set_focus_offset_timeout(telescope: "BrotBaseTelescope", offset: float, **kwargs: Any) -> float:
+    """Timeout for set_focus_offset(): the expected duration of the move, plus some time for the caller."""
+    target = telescope._focus_position - telescope.focus_offset + offset
+    return telescope._focus_move_time(target) + 10.0
 
 
 class BrotBaseTelescope(
@@ -92,8 +106,13 @@ class BrotBaseTelescope(
         multi_field_commands: bool = False,
         publish_dut1: bool = False,
         dut1_interval: float = 60.0,
+        focus_speed: float = 0.1,
         **kwargs: Any,
     ):
+        """
+        Args:
+            focus_speed: Speed of the focus axis [mm/s], used to compute how long a focus move may take.
+        """
         super().__init__(
             motion_status_interfaces=["ITelescope", "IFocuser"],
             wait_for_dome=None if dome == "None" else dome,
@@ -118,6 +137,7 @@ class BrotBaseTelescope(
         self._missing_temperature_sensors: set[str] = set()
         self._temperature_readings: dict[str, float] = {}
         self.focus_offset = 0.0
+        self.focus_speed = focus_speed
         # last commanded focus incl. offset, see _focus_position
         self._focus_target: float | None = None
         self._roof = roof
@@ -144,6 +164,10 @@ class BrotBaseTelescope(
         if self._focus_target is not None and self._focus_settled():
             return self._focus_target
         return float(self.brot.focus.position)
+
+    def _focus_move_time(self, target: float) -> float:
+        """Seconds a move of the focus axis to `target` may take, from the current position and `focus_speed`."""
+        return abs(target - float(self.brot.focus.position)) / self.focus_speed + FOCUS_TIMEOUT_MARGIN
 
     def _focus_settled(self) -> bool:
         return bool(
@@ -348,39 +372,89 @@ class BrotBaseTelescope(
     async def _set_tracking_rate(self, ra_rate: float, dec_rate: float) -> None:
         raise NotImplementedError
 
+    @timeout(calc_set_focus_timeout)
     async def set_focus(self, focus: float, **kwargs: Any) -> None:
-        await self._change_motion_status(MotionStatus.SLEWING, interface="IFocuser")
         target = focus + self.focus_offset
-        self._focus_target = None
-        await self.brot.focus.set(target)
-        await self._wait_for_focus(target)
-        self._focus_target = target
+        await self._move_focus(target)
         await self._change_motion_status(MotionStatus.POSITIONED, interface="IFocuser")
         await self.comm.set_state(IFocuser, FocuserState(focus=focus, focus_offset=self.focus_offset))
 
+    @timeout(calc_set_focus_offset_timeout)
     async def set_focus_offset(self, offset: float, **kwargs: Any) -> None:
-        await self._change_motion_status(MotionStatus.SLEWING, interface="IFocuser")
         # base position without the old offset, the new offset replaces it
         base = self._focus_position - self.focus_offset
         target = base + offset
-        self._focus_target = None
-        await self.brot.focus.set(target)
-        await self._wait_for_focus(target)
-        self._focus_target = target
+        await self._move_focus(target)
         self.focus_offset = offset
         await self._change_motion_status(MotionStatus.POSITIONED, interface="IFocuser")
         await self.comm.set_state(
             IFocuser, FocuserState(focus=self._focus_position - self.focus_offset, focus_offset=offset)
         )
 
-    async def _wait_for_focus(self, target: float) -> None:
-        await asyncio.sleep(2.0)
-        await wait_until_settled(
-            self._focus_settled,
-            self.mqtt,
-            resend=lambda: self.brot.focus.set(target),
-            poll_interval=0.1,
-        )
+    async def _move_focus(self, target: float) -> None:
+        """Move the focus axis to `target` and wait until it has arrived.
+
+        Sets the IFocuser motion status to SLEWING and to ERROR if the move fails. On success the status is left
+        for the caller to set.
+        """
+        await self._change_motion_status(MotionStatus.SLEWING, interface="IFocuser")
+        self._focus_target = None
+        try:
+            # the PLC silently ignores focus commands unless it is ready, which would look like a finished move
+            ready_state = self.brot.telescope._telemetry.TELESCOPE.READY_STATE
+            if ready_state != 1.0:
+                raise exc.MoveError(f"Cannot move focus, telescope is not ready (READY_STATE={ready_state}).")
+            deadline = self._focus_move_time(target)
+            await self.brot.focus.set(target)
+            await self._wait_for_focus(target, deadline)
+        except BaseException:
+            await self._change_motion_status(MotionStatus.ERROR, interface="IFocuser")
+            raise
+        self._focus_target = target
+
+    async def _wait_for_focus(self, target: float, deadline: float) -> None:
+        """Wait until M2 has arrived at `target` and stayed there for SETTLE_DELAY.
+
+        The telemetry may still show the old target when this is called, so TARGETDISTANCE alone is not enough: the
+        measured position has to be close to the target as well.
+
+        Raises:
+            MoveError: If M2 did not arrive within `deadline` seconds, or the telemetry stalled.
+        """
+        start = time.monotonic()
+        last_log = start
+        arrived_since: float | None = None
+
+        def settled() -> bool:
+            nonlocal last_log, arrived_since
+            now = time.monotonic()
+            position = float(self.brot.focus.position)
+            if abs(position - target) <= MAX_FOCUS_TARGET_DISTANCE and self._focus_settled():
+                if arrived_since is None:
+                    arrived_since = now
+            else:
+                arrived_since = None
+            done = arrived_since is not None and now - arrived_since >= SETTLE_DELAY
+            if not done and now - last_log >= SETTLE_LOG_INTERVAL:
+                log.info("Waiting for focus (%.0fs): position %.3f mm, target %.3f mm.", now - start, position, target)
+                last_log = now
+            return done
+
+        try:
+            await asyncio.wait_for(
+                wait_until_settled(
+                    settled,
+                    self.mqtt,
+                    resend=lambda: self.brot.focus.set(target),
+                    poll_interval=0.1,
+                ),
+                timeout=deadline,
+            )
+        except TimeoutError:
+            raise exc.MoveError(
+                f"Focus did not reach {target:.3f} mm within {deadline:.0f}s, position is "
+                f"{float(self.brot.focus.position):.3f} mm."
+            ) from None
 
     @timeout(120)
     async def init(self, **kwargs: Any) -> None:
