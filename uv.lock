@@ -3133,7 +3133,7 @@ wheels = [
 
 [[package]]
 name = "pyobs-brot"
-version = "2.11.1"
+version = "2.12.0"
 source = { editable = "." }
 dependencies = [
     { name = "astropy" },
@@ -3157,7 +3157,7 @@ requires-dist = [
     { name = "astropy", specifier = ">=7.0.1,<9" },
     { name = "paho-mqtt", specifier = ">=2.1.0" },
     { name = "pybrotlib", specifier = ">=1.10.0" },
-    { name = "pyobs-core", extras = ["full"], specifier = ">=2.23.0,<3" },
+    { name = "pyobs-core", extras = ["full"], specifier = ">=2.48.0,<3" },
 ]
 
 [package.metadata.requires-dev]
@@ -3172,7 +3172,7 @@ dev = [
 
 [[package]]
 name = "pyobs-core"
-version = "2.23.0"
+version = "2.48.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -3192,9 +3192,9 @@ dependencies = [
     { name = "slixmpp" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/12/51/48cc12c71dec8bcc1fe54cecdb08f86711f2aaa40825b40e9d693d9c053b/pyobs_core-2.23.0.tar.gz", hash = "sha256:ccec61b6df13a54e8d75fdd2d158c97416fb64b4e02a8158e43d733a2b2ebd61", size = 462935, upload-time = "2026-11-02T13:30:37.674Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c0/20/92dfe18de9061ab758569c23aa47b21d8e64f7031ddd1509e5370823336e/pyobs_core-2.48.0.tar.gz", hash = "sha256:245ebb966645455adbfca0099744f9ea3c4240744729634d4842738090f672a4", size = 537320, upload-time = "2026-12-21T05:05:32.644Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/89/ae/c808ad412c431c2c8d7f8bb7a584c0329fc9dcb928150ef0c2e351051c70/pyobs_core-2.23.0-py3-none-any.whl", hash = "sha256:fece5607311d50353651c249ff08b11ed7f68f1ae3225b21c20cb2d87537c884", size = 704156, upload-time = "2026-11-02T13:30:35.915Z" },
+    { url = "https://files.pythonhosted.org/packages/70/0a/84455796f34c658e7467d813b19a220e81610e56b6b0c00ba5e1bbc8cb03/pyobs_core-2.48.0-py3-none-any.whl", hash = "sha256:5b3213ca94a8960acccda54d371df9a92ce025d2ef6cca05f737befb00096ddf", size = 791539, upload-time = "2026-12-21T05:05:30.883Z" },
 ]
 
 [package.optional-dependencies]
