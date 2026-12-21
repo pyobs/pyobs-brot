@@ -12,7 +12,7 @@ from pyobs.modules.roof.basedome import BaseDome
 from pyobs.utils import exceptions as exc
 from pyobs.utils.enums import MotionStatus
 
-from ._settle import check_settling_alive, refusal_check
+from ._settle import check_not_local, check_settling_alive, refusal_check
 
 log = logging.getLogger(__name__)
 
@@ -133,6 +133,7 @@ class BrotDome(BaseDome, IDome):
         elif self.brot.dome.status == DomeStatus.ERROR:
             await self._error_state("Dome is in error state. Cannot close/park.")
             raise exc.ParkError("Dome is in error state. Cannot close/park.")
+        check_not_local(self.brot.dome._telemetry, exc.ParkError)
 
         await self._change_motion_status(MotionStatus.PARKING)
         await self.comm.send_event(RoofClosingEvent())

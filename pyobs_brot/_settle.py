@@ -2,6 +2,7 @@ import asyncio
 import time
 from collections.abc import Awaitable, Callable, Iterable
 
+from pybrotlib.telemetry import Telemetry
 from pybrotlib.transport.transport import Transport
 from pyobs.utils import exceptions as exc
 
@@ -43,6 +44,15 @@ def refusal_check(
         raise error(f"PLC refused {refusal.verb}: {refusal.reason}")
 
     return check
+
+
+def check_not_local(telemetry: Telemetry, error: type[exc.PyobsError]) -> None:
+    """Raise `error` if the telemetry says the cabinet key is on Local, so that no command is sent at all.
+
+    A PLC that does not publish the key position reads as not Local, then only refusal_check() catches it.
+    """
+    if telemetry.TELESCOPE.STATUS.LOCAL_MODE == 1:
+        raise error("Cabinet key is on Local, not sending any command.")
 
 
 def _check_alive(transport: Transport, stale_after: float, refused: RefusalCheck | None = None) -> None:

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Entries for releases before this file existed were generated from commit subjects.
 
+## [Unreleased]
+
+### Changed
+
+- With the cabinet key on Local (`TELESCOPE.STATUS.LOCAL_MODE`), `park()` of telescope, roof and dome fails at once
+  without sending a command, changing the motion status or sending `RoofClosingEvent`.
+
 ## [2.14.1] - 2026-12-22
 
 ### Fixed
