@@ -2,7 +2,7 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import Coroutine
+from collections.abc import Awaitable, Callable, Coroutine
 from typing import Any
 
 import numpy as np
@@ -60,6 +60,9 @@ OFFSET_TOLERANCE = 0.5 / 3600.0
 
 # seconds the offsets have to stay arrived and the telescope not slewing before they count as settled
 SETTLE_DELAY = 2.0
+
+# seconds after which waiting for offsets to settle is given up (shorter than the @timeout announced to callers)
+OFFSET_TIMEOUT = 110.0
 
 # TELESCOPE.MOTION_STATE while slewing
 SLEWING_STATE = 1.0
@@ -412,6 +415,95 @@ class BrotBaseTelescope(
             raise
         self._focus_target = target
 
+    async def _settle_offsets(
+        self, axes: tuple[str, str], wanted: tuple[float, float], resend: Callable[[], Awaitable[None]]
+    ) -> tuple[float, float]:
+        """Send offsets and wait until the telemetry shows them and the telescope has settled.
+
+        The axes lag their setpoint while tracking (about 3" in az), so TARGETDISTANCE never gets small enough, and
+        right after the command it may still belong to the old target. Instead wait for the new offsets to show up in
+        the telemetry, for the telescope to stop slewing and then give it a moment to settle.
+
+        Args:
+            axes: Names of the two axes in POSITION.INSTRUMENTAL, e.g. ("ALT", "AZ").
+            wanted: Commanded offsets for these axes [deg], as published in the telemetry.
+            resend: Sends both offsets to the PLC, called once now and again if the command seems to be lost.
+
+        Returns:
+            The target distances of both axes [deg] when the offsets settled.
+
+        Raises:
+            MoveError: If the offsets did not settle within OFFSET_TIMEOUT, or the telemetry stalled.
+        """
+        await resend()
+        await asyncio.sleep(1.0)
+        start = time.monotonic()
+        last_log = start
+        matched_since: float | None = None
+        state = (0.0, 0.0, 0.0, 0.0, 0.0)  # offsets, target distances, motion state
+
+        def describe(elapsed: float, what: str) -> tuple[str, tuple[Any, ...]]:
+            return (
+                f'{what} (%.0fs): offset {axes[0]}=%.1f" (want %.1f"), {axes[1]}=%.1f" (want %.1f"), '
+                f'target distance {axes[0]}=%.1f", {axes[1]}=%.1f", motion state %s.',
+                (
+                    elapsed,
+                    state[0] * 3600.0,
+                    wanted[0] * 3600.0,
+                    state[1] * 3600.0,
+                    wanted[1] * 3600.0,
+                    state[2] * 3600.0,
+                    state[3] * 3600.0,
+                    state[4],
+                ),
+            )
+
+        def settled() -> bool:
+            nonlocal last_log, matched_since, state
+            telemetry = self.brot.telescope._telemetry
+            instrumental = telemetry.POSITION.INSTRUMENTAL
+            first, second = getattr(instrumental, axes[0]), getattr(instrumental, axes[1])
+            state = (
+                first.OFFSET,
+                second.OFFSET,
+                first.TARGETDISTANCE,
+                second.TARGETDISTANCE,
+                telemetry.TELESCOPE.MOTION_STATE,
+            )
+            now = time.monotonic()
+            arrived = abs(state[0] - wanted[0]) <= OFFSET_TOLERANCE and abs(state[1] - wanted[1]) <= OFFSET_TOLERANCE
+            if not arrived or state[4] == SLEWING_STATE:
+                matched_since = None
+            elif matched_since is None:
+                matched_since = now
+            done = matched_since is not None and now - matched_since >= SETTLE_DELAY
+            if not done and now - last_log >= SETTLE_LOG_INTERVAL:
+                message, args = describe(now - start, "Waiting for offsets to settle")
+                log.info(message, *args)
+                last_log = now
+            return done
+
+        try:
+            try:
+                await asyncio.wait_for(
+                    wait_until_settled(settled, self.mqtt, resend=resend, poll_interval=0.1), timeout=OFFSET_TIMEOUT
+                )
+            except TimeoutError:
+                raise exc.MoveError(f"Offsets did not settle within {OFFSET_TIMEOUT:.0f}s.") from None
+        except (asyncio.CancelledError, exc.PyobsError):
+            message, args = describe(time.monotonic() - start, "Offsets did not settle after")
+            log.warning(message, *args)
+            raise
+        log.info(
+            'Offsets settled after %.1fs, target distance %s=%.1f", %s=%.1f".',
+            time.monotonic() - start,
+            axes[0],
+            state[2] * 3600.0,
+            axes[1],
+            state[3] * 3600.0,
+        )
+        return state[2], state[3]
+
     async def _wait_for_focus(self, target: float, deadline: float) -> None:
         """Wait until M2 has arrived at `target` and stayed there for SETTLE_DELAY.
 
@@ -607,7 +699,9 @@ class BrotRaDecTelescope(BrotBaseTelescope, IOffsetsRaDec):
         BrotBaseTelescope.__init__(self, **kwargs)
         self._pointing_log = None if pointing_file is None else CsvPublisher(pointing_file)
 
+    @timeout(120)
     async def set_offsets_radec(self, dra: float, ddec: float, **kwargs: Any) -> None:
+        # RA east is HA west, so the HA offset has its sign flipped
         ha_offset = -1.0 * dra * 3600
         dec_offset = ddec * 3600
 
@@ -615,17 +709,7 @@ class BrotRaDecTelescope(BrotBaseTelescope, IOffsetsRaDec):
             await self.brot.telescope.set_offset_ha(ha_offset)
             await self.brot.telescope.set_offset_dec(dec_offset)
 
-        await resend()
-        MAX_TARGET_DISTANCE = 2.0 / 3600.0
-        await wait_until_settled(
-            lambda: (
-                self.brot.telescope._telemetry.POSITION.INSTRUMENTAL.HA.TARGETDISTANCE <= MAX_TARGET_DISTANCE
-                and self.brot.telescope._telemetry.POSITION.INSTRUMENTAL.DEC.TARGETDISTANCE <= MAX_TARGET_DISTANCE
-            ),
-            self.mqtt,
-            resend=resend,
-            poll_interval=0.1,
-        )
+        await self._settle_offsets(("HA", "DEC"), (-dra, ddec), resend)
         await self.comm.set_state(IOffsetsRaDec, RaDecOffsetState(ra=dra, dec=ddec))
 
     async def get_fits_header_before(
@@ -682,72 +766,7 @@ class BrotAltAzTelescope(BrotBaseTelescope, IOffsetsAltAz, IPointingSeries):
             await self.brot.telescope.set_offset_alt(alt_offset)
             await self.brot.telescope.set_offset_az(az_offset)
 
-        await resend()
-        await asyncio.sleep(1.0)
-        start = time.monotonic()
-        last_log = start
-        matched_since: float | None = None
-        state = (0.0, 0.0, 0.0, 0.0, 0.0)  # offset alt/az, target distance alt/az, motion state
-
-        def settled() -> bool:
-            # The axes lag their setpoint while tracking (about 3" in az), so TARGETDISTANCE never gets small enough.
-            # Instead wait for the new offsets to show up in the telemetry, for the telescope to stop slewing and
-            # then give it a moment to settle.
-            nonlocal last_log, matched_since, state
-            telemetry = self.brot.telescope._telemetry
-            axes = telemetry.POSITION.INSTRUMENTAL
-            state = (
-                axes.ALT.OFFSET,
-                axes.AZ.OFFSET,
-                axes.ALT.TARGETDISTANCE,
-                axes.AZ.TARGETDISTANCE,
-                telemetry.TELESCOPE.MOTION_STATE,
-            )
-            now = time.monotonic()
-            arrived = abs(state[0] - dalt) <= OFFSET_TOLERANCE and abs(state[1] - daz) <= OFFSET_TOLERANCE
-            if not arrived or state[4] == SLEWING_STATE:
-                matched_since = None
-            elif matched_since is None:
-                matched_since = now
-            done = matched_since is not None and now - matched_since >= SETTLE_DELAY
-            if not done and now - last_log >= SETTLE_LOG_INTERVAL:
-                log.info(
-                    'Waiting for offsets to settle (%.0fs): offset ALT=%.1f" (want %.1f"), AZ=%.1f" (want %.1f"), '
-                    'target distance ALT=%.1f", AZ=%.1f", motion state %s.',
-                    now - start,
-                    state[0] * 3600.0,
-                    dalt * 3600.0,
-                    state[1] * 3600.0,
-                    daz * 3600.0,
-                    state[2] * 3600.0,
-                    state[3] * 3600.0,
-                    state[4],
-                )
-                last_log = now
-            return done
-
-        try:
-            await wait_until_settled(settled, self.mqtt, resend=resend, poll_interval=0.1)
-        except (asyncio.CancelledError, exc.PyobsError):
-            log.warning(
-                'Offsets did not settle after %.0fs: offset ALT=%.1f" (want %.1f"), AZ=%.1f" (want %.1f"), '
-                'target distance ALT=%.1f", AZ=%.1f", motion state %s.',
-                time.monotonic() - start,
-                state[0] * 3600.0,
-                dalt * 3600.0,
-                state[1] * 3600.0,
-                daz * 3600.0,
-                state[2] * 3600.0,
-                state[3] * 3600.0,
-                state[4],
-            )
-            raise
-        log.info(
-            'Offsets settled after %.1fs, target distance ALT=%.1f", AZ=%.1f".',
-            time.monotonic() - start,
-            state[2] * 3600.0,
-            state[3] * 3600.0,
-        )
+        await self._settle_offsets(("ALT", "AZ"), (dalt, daz), resend)
         await self.comm.set_state(IOffsetsAltAz, AltAzOffsetState(alt=dalt, az=daz))
 
     async def get_fits_header_before(

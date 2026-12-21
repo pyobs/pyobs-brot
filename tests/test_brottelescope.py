@@ -271,63 +271,129 @@ async def test_focus_timeouts_follow_distance() -> None:
     assert offset_timeout == pytest.approx(90.5 + 30.0 + 10.0)
 
 
-def _telemetry(ha_dist: float, dec_dist: float) -> Any:
+def _radec_settle_telemetry(
+    ha_off: float = 0.0, dec_off: float = 0.0, ha_dist: float = 0.0, dec_dist: float = 0.0, motion_state: float = 8.0
+) -> Any:
     return SimpleNamespace(
+        TELESCOPE=SimpleNamespace(MOTION_STATE=motion_state),
         POSITION=SimpleNamespace(
             INSTRUMENTAL=SimpleNamespace(
-                HA=SimpleNamespace(TARGETDISTANCE=ha_dist),
-                DEC=SimpleNamespace(TARGETDISTANCE=dec_dist),
+                HA=SimpleNamespace(OFFSET=ha_off, TARGETDISTANCE=ha_dist),
+                DEC=SimpleNamespace(OFFSET=dec_off, TARGETDISTANCE=dec_dist),
             )
-        )
+        ),
     )
 
 
-@pytest.mark.asyncio
-async def test_set_offsets_radec_sends_scaled_and_sign_flipped_offsets() -> None:
+def _radec_telescope(telemetry: Any) -> BrotRaDecTelescope:
     telescope = BrotRaDecTelescope(host="localhost", name="telescope")
     telescope.brot.telescope.set_offset_ha = AsyncMock()  # type: ignore[method-assign]
     telescope.brot.telescope.set_offset_dec = AsyncMock()  # type: ignore[method-assign]
-    telescope.brot.telescope._telemetry = _telemetry(0.0, 0.0)  # already converged
+    telescope.brot.telescope._telemetry = telemetry
     telescope.comm.set_state = AsyncMock()  # type: ignore[method-assign]
+    return telescope
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fast_moves", "fresh_telemetry")
+async def test_set_offsets_radec_sends_scaled_and_sign_flipped_offsets(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("pyobs_brot.brottelescope.SETTLE_DELAY", 0.0)
+    # HA offset in the telemetry is sign-flipped, too
+    telescope = _radec_telescope(_radec_settle_telemetry(-0.001, 0.002))
 
     await telescope.set_offsets_radec(0.001, 0.002)
 
     # HA is sign-flipped (RA east is HA west) and both are scaled deg -> arcsec
-    telescope.brot.telescope.set_offset_ha.assert_awaited_once_with(-3.6)
-    telescope.brot.telescope.set_offset_dec.assert_awaited_once_with(7.2)
-    assert telescope.comm.set_state.await_args is not None
-    interface, state = telescope.comm.set_state.await_args.args
+    telescope.brot.telescope.set_offset_ha.assert_awaited_once_with(-3.6)  # type: ignore[attr-defined]
+    telescope.brot.telescope.set_offset_dec.assert_awaited_once_with(7.2)  # type: ignore[attr-defined]
+    assert telescope.comm.set_state.await_args is not None  # type: ignore[attr-defined]
+    interface, state = telescope.comm.set_state.await_args.args  # type: ignore[attr-defined]
     assert interface is IOffsetsRaDec
     assert (state.ra, state.dec) == (0.001, 0.002)
 
 
 @pytest.mark.asyncio
-async def test_set_offsets_radec_waits_until_both_axes_converge(monkeypatch: pytest.MonkeyPatch) -> None:
-    import time
+@pytest.mark.usefixtures("fast_moves", "fresh_telemetry")
+async def test_set_offsets_radec_waits_for_offsets_despite_zero_target_distance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stale telemetry: old offsets and a TARGETDISTANCE of 0 must not count as arrived."""
+    monkeypatch.setattr("pyobs_brot.brottelescope.SETTLE_DELAY", 0.0)
+    telescope = _radec_telescope(_radec_settle_telemetry(0.0, 0.0))
 
-    telescope = BrotRaDecTelescope(host="localhost", name="telescope")
-    telescope.brot.telescope.set_offset_ha = AsyncMock()  # type: ignore[method-assign]
-    telescope.brot.telescope.set_offset_dec = AsyncMock()  # type: ignore[method-assign]
-    telescope.comm.set_state = AsyncMock()  # type: ignore[method-assign]
-    telescope.mqtt._connected = True
-    telescope.mqtt._last_message_at = time.monotonic()
+    task = asyncio.create_task(telescope.set_offsets_radec(0.001, 0.002))
+    await _real_sleep(0.2)
+    assert not task.done()
 
-    # still slewing for two polls (HA, then DEC, still off-target), converged on the third
-    readings = [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]
-    telescope.brot.telescope._telemetry = _telemetry(*readings[0])
+    # DEC arrived, HA not yet
+    telescope.brot.telescope._telemetry = _radec_settle_telemetry(0.0, 0.002)
+    await _real_sleep(0.2)
+    assert not task.done()
 
-    sleep_calls = 0
+    telescope.brot.telescope._telemetry = _radec_settle_telemetry(-0.001, 0.002)
+    await asyncio.wait_for(task, 2.0)
 
-    async def fake_sleep(_seconds: float) -> None:
-        nonlocal sleep_calls
-        sleep_calls += 1
-        telescope.brot.telescope._telemetry = _telemetry(*readings[sleep_calls])
 
-    monkeypatch.setattr("pyobs_brot.brottelescope.asyncio.sleep", fake_sleep)
+@pytest.mark.asyncio
+async def test_set_offsets_radec_settled_despite_tracking_lag(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("pyobs_brot.brottelescope.SETTLE_DELAY", 0.0)
+    telescope = _radec_telescope(_radec_settle_telemetry(-0.001, 0.002, ha_dist=0.0, dec_dist=55.0 / 3600.0))
 
+    results: list[bool] = []
+
+    async def fake_wait(condition: Any, *args: Any, **kwargs: Any) -> None:
+        results.append(condition())
+
+    monkeypatch.setattr("pyobs_brot.brottelescope.wait_until_settled", fake_wait)
+    monkeypatch.setattr("pyobs_brot.brottelescope.asyncio.sleep", AsyncMock())
     await telescope.set_offsets_radec(0.001, 0.002)
+    assert results == [True]
 
-    assert sleep_calls == 2
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fast_moves", "fresh_telemetry")
+async def test_set_offsets_radec_waits_while_slewing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("pyobs_brot.brottelescope.SETTLE_DELAY", 0.0)
+    telescope = _radec_telescope(_radec_settle_telemetry(-0.001, 0.002, motion_state=1.0))
+
+    task = asyncio.create_task(telescope.set_offsets_radec(0.001, 0.002))
+    await _real_sleep(0.2)
+    assert not task.done()
+
+    telescope.brot.telescope._telemetry = _radec_settle_telemetry(-0.001, 0.002)
+    await asyncio.wait_for(task, 2.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fast_moves", "fresh_telemetry")
+async def test_set_offsets_radec_must_stay_arrived(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("pyobs_brot.brottelescope.SETTLE_DELAY", 0.3)
+    telescope = _radec_telescope(_radec_settle_telemetry(-0.001, 0.002))
+
+    start = asyncio.get_running_loop().time()
+    await asyncio.wait_for(telescope.set_offsets_radec(0.001, 0.002), 2.0)
+    assert asyncio.get_running_loop().time() - start >= 0.3
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fast_moves", "fresh_telemetry")
+@pytest.mark.parametrize("move", ["radec", "altaz"])
+async def test_set_offsets_fail_if_they_never_arrive(move: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("pyobs_brot.brottelescope.OFFSET_TIMEOUT", 0.2)
+    if move == "radec":
+        telescope: Any = _radec_telescope(_radec_settle_telemetry(0.0, 0.0))
+    else:
+        telescope = _altaz_telescope(_altaz_settle_telemetry(0.0, 0.0))
+
+    with pytest.raises(exc.MoveError, match="did not settle"):
+        await asyncio.wait_for(getattr(telescope, f"set_offsets_{move}")(0.001, 0.002), 2.0)
+    telescope.comm.set_state.assert_not_awaited()  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_set_offsets_radec_announces_timeout() -> None:
+    telescope = _radec_telescope(_radec_settle_telemetry())
+    assert await BrotRaDecTelescope.set_offsets_radec.timeout(telescope, dra=0.001, ddec=0.002) == 120  # type: ignore[attr-defined]
 
 
 @pytest.mark.asyncio
