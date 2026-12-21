@@ -5,6 +5,7 @@ The BROT/MQTT backend (self.brot) is mocked out; hardware I/O itself is out of s
 """
 
 import asyncio
+import functools
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -16,6 +17,7 @@ from pyobs.utils import exceptions as exc
 from pyobs.utils.enums import MotionStatus
 
 from pyobs_brot import BrotRaDecTelescope
+from pyobs_brot._settle import wait_until_settled
 from pyobs_brot.brottelescope import BrotAltAzTelescope
 
 
@@ -75,6 +77,7 @@ async def test_set_focus_offset_composes_and_publishes() -> None:
     telescope.brot.focus = MagicMock()
     telescope.brot.focus.position = 10.0
     telescope.brot.focus.set = AsyncMock()
+    telescope.brot.telescope._telemetry.TELESCOPE.READY_STATE = 1.0
     telescope._wait_for_focus = AsyncMock()  # type: ignore[method-assign]
     telescope.comm.set_state = AsyncMock()  # type: ignore[method-assign]
 
@@ -98,6 +101,7 @@ def _focus_telescope(currpos: float, target_distance: float) -> BrotRaDecTelesco
     telescope.brot.focus.position = currpos
     telescope.brot.focus.set = AsyncMock()
     telescope.brot.telescope._telemetry.POSITION.INSTRUMENTAL.FOCUS.TARGETDISTANCE = target_distance
+    telescope.brot.telescope._telemetry.TELESCOPE.READY_STATE = 1.0
     telescope._wait_for_focus = AsyncMock()  # type: ignore[method-assign]
     telescope.comm.set_state = AsyncMock()  # type: ignore[method-assign]
     return telescope
@@ -147,6 +151,124 @@ async def test_focus_position_forgets_target_if_move_fails() -> None:
     with pytest.raises(TimeoutError):
         await telescope.set_focus(10.2)
     assert telescope._focus_position == 10.0
+
+
+# fast_moves patches asyncio.sleep, tests that really have to let time pass need the original
+_real_sleep = asyncio.sleep
+
+
+@pytest.fixture
+def fresh_telemetry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """wait_until_settled() fails on a stalled stream, which a mocked transport always has."""
+    monkeypatch.setattr("pyobs_brot._settle._check_alive", MagicMock())
+
+
+def _real_wait_focus_telescope(currpos: float, target_distance: float) -> BrotRaDecTelescope:
+    """Like _focus_telescope(), but with the real _wait_for_focus()."""
+    telescope = _focus_telescope(currpos, target_distance)
+    del telescope._wait_for_focus  # type: ignore[attr-defined]
+    telescope._change_motion_status = AsyncMock()  # type: ignore[method-assign]
+    return telescope
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fast_moves", "fresh_telemetry")
+@pytest.mark.parametrize("move", ["set_focus", "set_focus_offset"])
+async def test_focus_waits_for_position_not_just_target_distance(move: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    # stale telemetry: the old target is still published, so TARGETDISTANCE is ~0 although M2 has to move
+    monkeypatch.setattr("pyobs_brot.brottelescope.SETTLE_DELAY", 0.0)
+    telescope = _real_wait_focus_telescope(currpos=38.85, target_distance=0.0)
+    arg = 47.9 if move == "set_focus" else 9.05
+
+    task = asyncio.create_task(getattr(telescope, move)(arg))
+    await _real_sleep(0.2)
+    assert not task.done()
+    assert telescope._focus_target is None
+
+    focus: Any = telescope.brot.focus
+    focus.position = 47.9
+    await asyncio.wait_for(task, 2.0)
+    assert telescope._focus_target == pytest.approx(47.9)
+    assert telescope._change_motion_status.await_args.args[0] == MotionStatus.POSITIONED  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fast_moves", "fresh_telemetry")
+async def test_focus_waits_for_target_distance_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("pyobs_brot.brottelescope.SETTLE_DELAY", 0.0)
+    telescope = _real_wait_focus_telescope(currpos=47.9, target_distance=5.0)
+
+    task = asyncio.create_task(telescope.set_focus(47.9))
+    await _real_sleep(0.2)
+    assert not task.done()
+
+    telescope.brot.telescope._telemetry.POSITION.INSTRUMENTAL.FOCUS.TARGETDISTANCE = 0.0
+    await asyncio.wait_for(task, 2.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fast_moves", "fresh_telemetry")
+async def test_focus_must_stay_arrived(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("pyobs_brot.brottelescope.SETTLE_DELAY", 0.3)
+    telescope = _real_wait_focus_telescope(currpos=10.0, target_distance=0.0)
+
+    start = asyncio.get_running_loop().time()
+    await asyncio.wait_for(telescope.set_focus(10.0), 2.0)
+    assert asyncio.get_running_loop().time() - start >= 0.3
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fast_moves", "fresh_telemetry")
+async def test_focus_fails_with_error_state_if_it_never_arrives(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("pyobs_brot.brottelescope.FOCUS_TIMEOUT_MARGIN", 0.1)
+    telescope = _real_wait_focus_telescope(currpos=38.85, target_distance=0.0)
+    telescope.focus_speed = 1000.0
+
+    with pytest.raises(exc.MoveError, match="did not reach"):
+        await asyncio.wait_for(telescope.set_focus(47.9), 2.0)
+    assert telescope._focus_target is None
+    assert telescope._change_motion_status.await_args.args[0] == MotionStatus.ERROR  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_focus_fails_if_telescope_not_ready() -> None:
+    telescope = _real_wait_focus_telescope(currpos=10.0, target_distance=0.0)
+    telescope.brot.telescope._telemetry.TELESCOPE.READY_STATE = 0.0
+
+    with pytest.raises(exc.MoveError, match="not ready"):
+        await telescope.set_focus(11.0)
+    focus: Any = telescope.brot.focus
+    focus.set.assert_not_awaited()
+    assert telescope._change_motion_status.await_args.args[0] == MotionStatus.ERROR  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fast_moves", "fresh_telemetry")
+async def test_focus_resends_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "pyobs_brot.brottelescope.wait_until_settled", functools.partial(wait_until_settled, resend_interval=0.05)
+    )
+    monkeypatch.setattr("pyobs_brot.brottelescope.SETTLE_DELAY", 0.0)
+    telescope = _real_wait_focus_telescope(currpos=10.0, target_distance=0.0)
+
+    task = asyncio.create_task(telescope.set_focus(11.0))
+    await _real_sleep(0.3)
+    focus: Any = telescope.brot.focus
+    focus.position = 11.0
+    await asyncio.wait_for(task, 2.0)
+    assert focus.set.await_count >= 2
+
+
+@pytest.mark.asyncio
+async def test_focus_timeouts_follow_distance() -> None:
+    telescope = _focus_telescope(currpos=38.85, target_distance=0.0)
+
+    # 9.05 mm at 0.1 mm/s
+    set_focus_timeout = await BrotRaDecTelescope.set_focus.timeout(telescope, focus=47.9)  # type: ignore[attr-defined]
+    assert set_focus_timeout == pytest.approx(90.5 + 30.0 + 10.0)
+
+    offset_timeout = await BrotRaDecTelescope.set_focus_offset.timeout(telescope, offset=9.05)  # type: ignore[attr-defined]
+    assert offset_timeout == pytest.approx(90.5 + 30.0 + 10.0)
 
 
 def _telemetry(ha_dist: float, dec_dist: float) -> Any:

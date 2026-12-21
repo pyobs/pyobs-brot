@@ -9,8 +9,15 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+## [2.11.0] - 2026-12-21
+
 ### Fixed
 
+- `set_focus` and `set_focus_offset` returned before M2 had arrived: right after a command the telemetry still shows
+  the old target, so the target distance was already small. They now also wait for the measured position to reach the
+  target and stay there for `SETTLE_DELAY`, fail with a `MoveError` (and IFocuser state `ERROR`) if M2 does not arrive
+  in time or the telescope is not ready, and announce a timeout computed from the distance and the new `focus_speed`
+  parameter (default 0.1 mm/s). Before, remote callers fell back to 10 s.
 - The published alt/az offsets kept the value of the previous target, although the PLC clears its offsets on a new one.
   Acquisition added its first correction to that stale value and overshot by it.
 - A move now fails after 5 minutes instead of waiting forever if the PLC never leaves its slewing state, and a new
