@@ -9,6 +9,8 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+## [2.11.0] - 2026-12-21
+
 ### Fixed
 
 - `set_focus` and `set_focus_offset` returned before M2 had arrived: right after a command the telemetry still shows
