@@ -9,6 +9,16 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+## [2.11.1] - 2026-12-21
+
+### Fixed
+
+- `set_offsets_radec` returned before the offsets were reached: right after a command the target distance still
+  belongs to the old target, so it was already small. It now works like `set_offsets_altaz`: it waits for the HA/DEC
+  offsets to show up in the telemetry, for the telescope to stop slewing, and for them to hold for `SETTLE_DELAY`.
+  It also announces a timeout of 120 s (before, remote callers fell back to 10 s). Both offset calls now raise a
+  `MoveError` if the offsets did not settle within 110 s, instead of waiting until the caller gives up.
+
 ## [2.11.0] - 2026-12-21
 
 ### Fixed
