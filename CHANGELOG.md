@@ -9,6 +9,8 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+## [2.11.1] - 2026-12-21
+
 ### Fixed
 
 - `set_offsets_radec` returned before the offsets were reached: right after a command the target distance still
