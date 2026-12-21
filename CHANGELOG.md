@@ -9,6 +9,8 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+## [2.14.2] - 2026-12-22
+
 ### Changed
 
 - With the cabinet key on Local (`TELESCOPE.STATUS.LOCAL_MODE`), `park()` of telescope, roof and dome fails at once
