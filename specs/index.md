@@ -39,3 +39,9 @@ every repo it concerns. See `pyobs-core/CLAUDE.md`'s "Cross-repo docs" section.
 - `pyobs-core/specs/plans/2026-11-02-init-aborted-error.md` — `InitAbortedError`, raised by
   `BrotRaDecTelescope.init()` when a startup is interrupted on purpose, so it no longer counts towards
   `MotionError` escalation (pyobs-core#1031). Needs `pyobs-core>=2.22.0`.
+
+## Specs in pyobs-core
+
+- `pyobs-core/specs/design/derotator-irotation.md` and `pyobs-core/specs/plans/2026-12-21-derotator-irotation.md`:
+  derotators via `IRotation`, `BrotAltAzDerotatorTelescope`. **proposed** (Repos: pyobs-core, pyobs-brot,
+  pyobs-gemini)
