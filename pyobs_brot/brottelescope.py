@@ -3,7 +3,7 @@ import logging
 import re
 import time
 from collections.abc import Awaitable, Callable, Coroutine
-from typing import Any
+from typing import Any, ClassVar
 
 import numpy as np
 from pybrotlib import BROT  # type: ignore
@@ -22,10 +22,12 @@ from pyobs.interfaces import (
     IPointingRaDec,
     IPointingSeries,
     IReady,
+    IRotation,
     ITemperatures,
     RaDecOffsetState,
     RaDecState,
     ReadyState,
+    RotationState,
     SensorReading,
     TemperaturesState,
 )
@@ -70,6 +72,16 @@ SLEWING_STATE = 1.0
 # seconds after which waiting for a move to finish is given up
 MOVE_TIMEOUT = 5 * 60.0
 
+# seconds the PLC gets to report a new derotator offset in its telemetry
+DEROT_ACCEPT_TIMEOUT = 10.0
+
+# seconds added to the computed duration of a derotator offset ramp: the PLC holds a new offset until the derotator
+# has locked on the track (MONETcommon#246), and the telemetry has only the requested offset (MONETcommon#338)
+DEROT_RAMP_MARGIN = 5.0
+
+# a derotator offset counts as reported if the telemetry is within this of the commanded value [deg]
+DEROT_OFFSET_TOLERANCE = 1e-3
+
 
 async def calc_set_focus_timeout(telescope: "BrotBaseTelescope", focus: float, **kwargs: Any) -> float:
     """Timeout for set_focus(): the expected duration of the move, plus some time for the caller."""
@@ -82,6 +94,11 @@ async def calc_set_focus_offset_timeout(telescope: "BrotBaseTelescope", offset: 
     return telescope._focus_move_time(target) + 10.0
 
 
+async def calc_set_rotation_timeout(telescope: "BrotAltAzDerotatorTelescope", angle: float, **kwargs: Any) -> float:
+    """Timeout for set_rotation(): the expected duration of the offset ramp, plus some time for the caller."""
+    return telescope._derotator_ramp_time(angle) + DEROT_ACCEPT_TIMEOUT + 10.0
+
+
 class BrotBaseTelescope(
     BaseTelescope,
     IFocuser,
@@ -91,6 +108,9 @@ class BrotBaseTelescope(
     IPointingSeries,
     FitsNamespaceMixin,
 ):
+    # interfaces with their own motion status, extended by subclasses
+    MOTION_STATUS_INTERFACES: ClassVar[list[str]] = ["ITelescope", "IFocuser"]
+
     def __init__(
         self,
         host: str,
@@ -117,7 +137,7 @@ class BrotBaseTelescope(
             focus_speed: Speed of the focus axis [mm/s], used to compute how long a focus move may take.
         """
         super().__init__(
-            motion_status_interfaces=["ITelescope", "IFocuser"],
+            motion_status_interfaces=list(self.MOTION_STATUS_INTERFACES),
             wait_for_dome=None if dome == "None" else dome,
             **kwargs,
         )
@@ -675,8 +695,6 @@ class BrotBaseTelescope(
         hdr = await BaseTelescope.get_fits_header_before(self, namespaces, **kwargs)
 
         hdr["FOCOFF"] = FitsHeaderEntry(self.focus_offset, "Focus offset [mm]")
-        hdr["DEROTOFF"] = FitsHeaderEntry(self.brot.telescope.offset_derot, "Derotator offset [deg]")
-        hdr["TEL-DERO"] = FitsHeaderEntry(self.brot.telescope.derot_angle, "Derotator angle [deg]")
 
         tel = self.brot.telescope._telemetry
         hdr["PNTHAOF"] = FitsHeaderEntry(tel.POINTING.OFFSETS.HA, "Pointing model HA correction")
@@ -814,4 +832,102 @@ class BrotAltAzTelescope(BrotBaseTelescope, IOffsetsAltAz, IPointingSeries):
         log.info("Pointing measurement written.")
 
 
-__all__ = ["BrotRaDecTelescope", "BrotAltAzTelescope"]
+class BrotAltAzDerotatorTelescope(BrotAltAzTelescope, IRotation):
+    """A BROT alt/az telescope with a derotator.
+
+    The PLC tracks the derotator itself; :meth:`set_rotation` sets the offset on top of the tracked angle, as defined
+    by :class:`~pyobs.interfaces.IRotation`. The offset stays until the next :meth:`set_rotation`.
+    """
+
+    MOTION_STATUS_INTERFACES: ClassVar[list[str]] = [*BrotAltAzTelescope.MOTION_STATUS_INTERFACES, "IRotation"]
+
+    def __init__(self, derotator_offset_rate: float = 0.5, **kwargs: Any):
+        """
+        Args:
+            derotator_offset_rate: Rate [deg/s] at which the PLC ramps a new derotator offset during a track
+                (fDerotatorOffsetRate), used to compute how long set_rotation() waits.
+        """
+        if derotator_offset_rate <= 0.0:
+            raise ValueError("derotator_offset_rate must be positive.")
+        BrotAltAzTelescope.__init__(self, **kwargs)
+        self.derotator_offset_rate = derotator_offset_rate
+
+    def _derotator_ramp_time(self, angle: float) -> float:
+        """Seconds the PLC needs to apply a new offset: a ramp while tracking, at once otherwise."""
+        if self.brot.telescope.motion_state != MotionState.TRACKING:
+            return 0.0
+        delta = abs(angle - float(self.brot.telescope.offset_derot))
+        return delta / self.derotator_offset_rate + DEROT_RAMP_MARGIN
+
+    @timeout(calc_set_rotation_timeout)
+    async def set_rotation(self, angle: float, **kwargs: Any) -> None:
+        """Sets the derotator offset on top of the tracked angle.
+
+        While tracking, this waits for the PLC to ramp to the new offset. The time is computed from
+        derotator_offset_rate, since the telemetry only reports the requested offset (MONETcommon#338). An offset
+        outside the derotator's range ends the track when the ramp gets there (MONETcommon#339).
+
+        Raises:
+            ValueError: If the angle is outside +-360 deg.
+            MoveError: If the PLC does not report the new offset.
+        """
+        if not -360.0 <= angle <= 360.0:
+            raise ValueError(f"Derotator offset {angle} outside +-360 deg.")
+
+        ramp = self._derotator_ramp_time(angle)
+        log.info("Setting derotator offset to %.3f deg...", angle)
+        await self._change_motion_status(MotionStatus.SLEWING, interface="IRotation")
+        try:
+            await self.brot.telescope.set_offset_derot(angle)
+            try:
+                await asyncio.wait_for(
+                    wait_until_settled(
+                        lambda: abs(float(self.brot.telescope.offset_derot) - angle) <= DEROT_OFFSET_TOLERANCE,
+                        self.mqtt,
+                        resend=lambda: self.brot.telescope.set_offset_derot(angle),
+                    ),
+                    DEROT_ACCEPT_TIMEOUT,
+                )
+            except TimeoutError:
+                raise exc.MoveError("PLC did not report the new derotator offset.") from None
+
+            # wait for the ramp
+            deadline = time.monotonic() + ramp
+            while time.monotonic() < deadline:
+                await check_settling_alive(self.mqtt)
+                await asyncio.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
+        except Exception:
+            await self._change_motion_status(MotionStatus.ERROR, interface="IRotation")
+            raise
+
+        await self._change_motion_status(self.motion_status(), interface="IRotation")
+        await self._publish_rotation_state()
+        log.info("Derotator offset set.")
+
+    async def stop_motion(self, device: str | None = None, **kwargs: Any) -> None:
+        """Stops the telescope. The derotator follows the mount and has no stop of its own, so stopping only
+        IRotation does nothing."""
+        if device == "IRotation":
+            return
+        await BrotAltAzTelescope.stop_motion(self, device, **kwargs)
+
+    async def _publish_rotation_state(self) -> None:
+        tel = self.brot.telescope
+        await self.comm.set_state(IRotation, RotationState(rotation=tel.offset_derot, position=tel.derot_angle))
+
+    async def _update(self) -> None:
+        await BrotAltAzTelescope._update(self)
+        if self.mqtt.plc_online is False:
+            return
+        await self._publish_rotation_state()
+
+    async def get_fits_header_before(
+        self, namespaces: list[str] | None = None, sender: str = "", **kwargs: Any
+    ) -> dict[str, FitsHeaderEntry]:
+        hdr = await BrotAltAzTelescope.get_fits_header_before(self, namespaces=namespaces, sender=sender, **kwargs)
+        hdr["DEROTOFF"] = FitsHeaderEntry(self.brot.telescope.offset_derot, "Derotator offset [deg]")
+        hdr["TEL-DERO"] = FitsHeaderEntry(self.brot.telescope.derot_angle, "Derotator angle [deg]")
+        return self._filter_fits_namespace(hdr, sender=sender, namespaces=namespaces, **kwargs)
+
+
+__all__ = ["BrotRaDecTelescope", "BrotAltAzTelescope", "BrotAltAzDerotatorTelescope"]

@@ -18,7 +18,7 @@ from pyobs.utils.enums import MotionStatus
 
 from pyobs_brot import BrotRaDecTelescope
 from pyobs_brot._settle import wait_until_settled
-from pyobs_brot.brottelescope import BrotAltAzTelescope
+from pyobs_brot.brottelescope import BrotAltAzDerotatorTelescope, BrotAltAzTelescope
 
 
 def test_constructor_defaults() -> None:
@@ -480,30 +480,35 @@ async def test_altaz_fits_header_contains_raw_axis_offsets() -> None:
     assert header["AZOFF"].value == pytest.approx(-3.0)
 
 
-@pytest.mark.asyncio
-async def test_altaz_fits_header_contains_derotator_offset() -> None:
-    telescope = BrotAltAzTelescope(host="localhost", name="telescope")
-    telescope.brot.telescope._telemetry = _altaz_telemetry(0.0, 0.0, 60.0, 0.0, 0.0, derot_off=40.0)  # type: ignore[assignment]
-    telescope.brot.focus = MagicMock()
-    telescope.brot.focus.position = 12
-
-    header = await telescope.get_fits_header_before()
-
-    assert header["DEROTOFF"].value == pytest.approx(40.0)
-
-
-@pytest.mark.asyncio
-async def test_altaz_fits_header_contains_derotator_angle() -> None:
-    telescope = BrotAltAzTelescope(host="localhost", name="telescope")
+def _derot_header_telescope(cls: Any) -> Any:
+    telescope = cls(host="localhost", name="telescope")
     telescope.brot.telescope._telemetry = _altaz_telemetry(  # type: ignore[assignment]
         0.0, 0.0, 60.0, 0.0, 0.0, derot_off=40.0, derot_pos=131.6
     )
     telescope.brot.focus = MagicMock()
     telescope.brot.focus.position = 12
+    return telescope
+
+
+@pytest.mark.asyncio
+async def test_derotator_fits_header_contains_offset_and_angle() -> None:
+    header = await _derot_header_telescope(BrotAltAzDerotatorTelescope).get_fits_header_before()
+
+    assert header["DEROTOFF"].value == pytest.approx(40.0)
+    assert header["TEL-DERO"].value == pytest.approx(131.6)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cls", [BrotAltAzTelescope, BrotRaDecTelescope])
+async def test_no_derotator_fits_header_without_derotator(cls: Any) -> None:
+    telescope = _derot_header_telescope(cls)
+    telescope.brot.telescope._telemetry.POSITION.EQUATORIAL = SimpleNamespace(RA_ICRS=0.0, DEC_ICRS=0.0)
+    telescope.brot.telescope._telemetry.POSITION.INSTRUMENTAL.FOCUS = SimpleNamespace(TARGETDISTANCE=0.0)
 
     header = await telescope.get_fits_header_before()
 
-    assert header["TEL-DERO"].value == pytest.approx(131.6)
+    assert "DEROTOFF" not in header
+    assert "TEL-DERO" not in header
 
 
 @pytest.mark.asyncio

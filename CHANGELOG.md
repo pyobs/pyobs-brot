@@ -9,6 +9,17 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+### Added
+
+- `BrotAltAzDerotatorTelescope`: an alt/az telescope with a derotator, implementing `IRotation`. `set_rotation()`
+  sets the PLC's derotator offset on top of the tracked angle and, while tracking, waits for the ramp (new option
+  `derotator_offset_rate`, default 0.5 deg/s). Needs pyobs-core with `RotationState.position`.
+
+### Changed
+
+- `DEROTOFF` and `TEL-DERO` are only written by `BrotAltAzDerotatorTelescope`, no longer by every BROT telescope.
+  Switch telescopes with a derotator to the new class to keep them.
+
 ## [2.11.1] - 2026-12-21
 
 ### Fixed
