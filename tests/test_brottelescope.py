@@ -822,3 +822,25 @@ async def test_published_altaz_offsets_unchanged_while_plc_offline(monkeypatch: 
     await telescope._update()
 
     telescope.comm.set_state.assert_not_awaited()  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_missing_temperature_sensor_warns_only_after_grace(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr("pyobs_brot.brottelescope.BrotBaseTelescope._change_motion_status", AsyncMock())
+    telescope = BrotRaDecTelescope(host="localhost", name="telescope", temperatures={"M1": "TEMP_M1"})
+    telescope.comm.set_state = AsyncMock()  # type: ignore[method-assign]
+    telescope.brot = MagicMock()
+    telescope.brot.focus.position = 0.0
+    telescope.mqtt = SimpleNamespace(  # type: ignore[assignment]
+        plc_online=True, telemetry=SimpleNamespace(AUXILIARY=SimpleNamespace(SENSOR={}))
+    )
+
+    await telescope._update()
+    assert "not found in telemetry" not in caplog.text
+
+    telescope._temperature_check_after = 0.0
+    await telescope._update()
+    await telescope._update()
+    assert caplog.text.count("not found in telemetry") == 1

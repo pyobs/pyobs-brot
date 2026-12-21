@@ -1,7 +1,7 @@
 # Plan: fail at once when the PLC refuses a command (cabinet key on Local)
 
-Status: implemented (2026-12-21), pyobs-brot not yet released. Needs `pybrotlib>=1.12.0` (pinned). Not yet
-tested on MONET/N with the key on Local.
+Status: implemented and released in 2.14.0 (2026-12-21), installed on MONET/N. Needs `pybrotlib>=1.12.0`. The PLC
+side is tested on MONET/N with the key on Local; the module path (e.g. `init()` -> `InitRefusedError`) is not.
 
 Repos: pyobs-brot, pybrotlib (`BROTLib/pyBROT`, `specs/plans/2026-12-21-command-refusals.md`)
 
@@ -61,6 +61,10 @@ track/slew, focus, roof open/close, dome open.
 - [ ] Park on Local: keep `ParkError` (escalates, may alert) or add a "park refused" class to pyobs-core? Decision
   for Tim.
 - [x] Release pybrotlib (1.12.0), bump `pybrotlib>=1.12.0` in `pyproject.toml` and `uv.lock`.
-- [ ] Release pyobs-brot.
+- [x] Release pyobs-brot (2.14.0), installed on MONET/N 2026-12-21.
 - [ ] With MONETcommon#346: refuse `init()` up front and report `IReady` false with "key on Local".
-- [ ] Test on MONET/N with the key on Local.
+- [x] PLC refusal on MONET/N with the key on Local (2026-12-21): one `power=1` with pybrotlib 1.12.0, refused with
+  `MQTT power refused: cabinet switch on Local`, recorded as a Local refusal after 0.1 s, nothing moved. See the pyBROT
+  plan.
+- [ ] Module path on MONET/N: telescope `init()` with the key on Local raises `InitRefusedError` within seconds. The
+  telescope module was stopped during the test, the roof sent nothing (bad weather, closed).

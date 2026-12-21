@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Entries for releases before this file existed were generated from commit subjects.
 
+## [2.14.1] - 2026-12-22
+
+### Fixed
+
+- No more warning about missing temperature sensors right after startup, while the telemetry is still coming in.
+  Sensors still missing after 60 s are reported.
+
 ## [2.14.0] - 2026-12-21
 
 ### Changed
