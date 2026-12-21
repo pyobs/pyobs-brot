@@ -2814,7 +2814,7 @@ wheels = [
 
 [[package]]
 name = "pybrotlib"
-version = "1.10.0"
+version = "1.11.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiomqtt" },
@@ -2822,9 +2822,9 @@ dependencies = [
     { name = "httpx" },
     { name = "pyyaml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/87/2d/c227271881e5f10afb9771f64889c55292982766b77c89f394d2460c321a/pybrotlib-1.10.0.tar.gz", hash = "sha256:55babc4c1809e6529359602cd13615789b3b7275eb0a64108ce92b39fa38dad3", size = 18042, upload-time = "2026-12-20T00:32:24.883Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ee/42/2927e220050efe8a0b8579bd50f8c85d8c15fd663c7a83204ed8fda56a50/pybrotlib-1.11.0.tar.gz", hash = "sha256:e3925d11c70c37980bc2fd91c8329571298fb365e27b9d7699fbe971f50d9a50", size = 18513, upload-time = "2026-12-21T05:32:56.466Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/29/69/55d656b37803a21049798023a69fe66b273d88246846c5c1e5cb8fca5673/pybrotlib-1.10.0-py3-none-any.whl", hash = "sha256:b67b6f80e9ac5496357583139f3f9df560f3746e1a3f43ad78fd313138bd1e92", size = 24555, upload-time = "2026-12-20T00:32:24.023Z" },
+    { url = "https://files.pythonhosted.org/packages/33/fa/aa739424e7ae4732810a36f3d51e5ae9c0b787e2d6511978cab61e1408ee/pybrotlib-1.11.0-py3-none-any.whl", hash = "sha256:b8b2587f172c18dd4b98997bbac257a0419d429aba9a3f8450004383efab2f76", size = 25126, upload-time = "2026-12-21T05:32:55.546Z" },
 ]
 
 [[package]]
@@ -3133,7 +3133,7 @@ wheels = [
 
 [[package]]
 name = "pyobs-brot"
-version = "2.12.0"
+version = "2.13.0"
 source = { editable = "." }
 dependencies = [
     { name = "astropy" },
@@ -3156,7 +3156,7 @@ dev = [
 requires-dist = [
     { name = "astropy", specifier = ">=7.0.1,<9" },
     { name = "paho-mqtt", specifier = ">=2.1.0" },
-    { name = "pybrotlib", specifier = ">=1.10.0" },
+    { name = "pybrotlib", specifier = ">=1.11.0" },
     { name = "pyobs-core", extras = ["full"], specifier = ">=2.48.0,<3" },
 ]
 
