@@ -38,9 +38,17 @@ from pyobs.modules.telescope.basetelescope import BaseTelescope
 from pyobs.utils import exceptions as exc
 from pyobs.utils.enums import MotionStatus
 from pyobs.utils.publisher import CsvPublisher
+from pyobs.utils.threads import LockWithAbort
 from pyobs.utils.time import Time
 
-from ._settle import RefusalCheck, check_not_local, check_settling_alive, refusal_check, wait_until_settled
+from ._settle import (
+    RefusalCheck,
+    check_not_local,
+    check_settling_alive,
+    refusal_check,
+    run_abortable,
+    wait_until_settled,
+)
 from ._weather import build_weather_publisher
 
 log = logging.getLogger(__name__)
@@ -75,6 +83,9 @@ SLEWING_STATE = 1.0
 
 # seconds after which waiting for a move to finish is given up
 MOVE_TIMEOUT = 5 * 60.0
+
+# seconds after which powering up or parking the telescope is given up
+STARTUP_TIMEOUT = 5 * 60.0
 
 # seconds the PLC gets to report a new derotator offset in its telemetry
 DEROT_ACCEPT_TIMEOUT = 10.0
@@ -176,6 +187,10 @@ class BrotBaseTelescope(
         # last commanded focus incl. offset, see _focus_position
         self._focus_target: float | None = None
         self._roof = roof
+
+        # only one of init() and park() at a time: park() aborts a running init(), init() waits for a running park()
+        self._startup_lock = asyncio.Lock()
+        self._abort_startup = asyncio.Event()
 
         self.add_background_task(self._update_task)
 
@@ -609,6 +624,20 @@ class BrotBaseTelescope(
         if not self.is_weather_good():
             raise exc.InitRefusedError("Weather seems to be bad.")
 
+        # not aborting a running park(): what the PLC does with a power up while parking is unknown
+        async with self._startup_lock:
+            # parking may have taken a while
+            if not self.is_weather_good():
+                raise exc.InitRefusedError("Weather seems to be bad.")
+            await run_abortable(
+                self._power_on(),
+                self._abort_startup,
+                STARTUP_TIMEOUT,
+                aborted=exc.InitAbortedError("Startup of telescope was aborted by another command."),
+                timed_out=exc.InitError(f"Telescope did not initialize within {STARTUP_TIMEOUT:.0f}s."),
+            )
+
+    async def _power_on(self) -> None:
         match self.brot.telescope.status:
             case TelescopeStatus.PARKED:
                 pass
@@ -651,8 +680,20 @@ class BrotBaseTelescope(
 
     @timeout(180)
     async def park(self, **kwargs: Any) -> None:
+        interrupted = self._startup_lock.locked()
+        async with LockWithAbort(self._startup_lock, self._abort_startup):
+            await run_abortable(
+                self._power_off(interrupted),
+                self._abort_startup,
+                STARTUP_TIMEOUT,
+                aborted=exc.AbortedError("Parking the telescope was aborted by another command."),
+                timed_out=exc.ParkError(f"Telescope did not park within {STARTUP_TIMEOUT:.0f}s."),
+            )
+
+    async def _power_off(self, interrupted: bool) -> None:
         match self.brot.telescope.status:
-            case TelescopeStatus.PARKED:
+            # after an interrupted init() the telemetry may still say PARKED with the power up under way
+            case TelescopeStatus.PARKED if not interrupted:
                 log.info("Telescope is already parked.")
                 return
             case TelescopeStatus.ONLINE:
@@ -681,6 +722,8 @@ class BrotBaseTelescope(
 
     @timeout(20)
     async def stop_motion(self, device: str | None = None, **kwargs: Any) -> None:
+        if self._startup_lock.locked():
+            self._abort_startup.set()
         await self.brot.telescope.stop()
         while True:
             match self.brot.telescope._telemetry.TELESCOPE.MOTION_STATE:
