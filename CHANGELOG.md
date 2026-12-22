@@ -9,6 +9,15 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+### Fixed
+
+- Roof, dome and telescope give up `init()` and `park()` after 5 minutes instead of waiting forever. On
+  MONET/N an `init()` during a running `park()` left that `park()` hanging, which disabled the bad weather
+  handling and kept the roof open in wind.
+- Roof and dome: `init()` and `park()` abort each other. The telescope's `park()` aborts a running `init()`,
+  and `init()` waits for a running `park()`.
+- `init()` on an open roof or dome sends `RoofOpenedEvent`, so that the telescope gets initialized.
+
 ## [2.14.2] - 2026-12-22
 
 ### Changed

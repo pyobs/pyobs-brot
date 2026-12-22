@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from collections.abc import Coroutine
 from typing import Any
 
 from pybrotlib import BROT
@@ -11,10 +12,14 @@ from pyobs.modules import timeout
 from pyobs.modules.roof.basedome import BaseDome
 from pyobs.utils import exceptions as exc
 from pyobs.utils.enums import MotionStatus
+from pyobs.utils.threads import LockWithAbort
 
-from ._settle import check_not_local, check_settling_alive, refusal_check
+from ._settle import check_not_local, check_settling_alive, refusal_check, run_abortable
 
 log = logging.getLogger(__name__)
+
+# seconds after which opening or closing the dome is given up
+MOTION_TIMEOUT = 300.0
 
 
 class BrotDome(BaseDome, IDome):
@@ -29,6 +34,11 @@ class BrotDome(BaseDome, IDome):
         BaseDome.__init__(self, **kwargs)
         self.mqtt = MQTTTransport(host, port)
         self.brot = BROT(self.mqtt, name)
+
+        # only one of init() and park() at a time, the latest one wins
+        self._motion_lock = asyncio.Lock()
+        self._abort_motion = asyncio.Event()
+
         self.add_background_task(self._update_status)
 
     async def open(self) -> None:
@@ -89,7 +99,35 @@ class BrotDome(BaseDome, IDome):
             raise exc.InitRefusedError("Weather seems to be bad.")
 
         log.info("Opening roof")
-        if self.brot.dome.shutter == DomeShutterStatus.OPEN:
+        interrupted = self._motion_lock.locked()
+        async with LockWithAbort(self._motion_lock, self._abort_motion):
+            await self._run_motion(
+                self._open_dome(interrupted),
+                aborted=exc.InitAbortedError("Opening the dome was aborted by another command."),
+                timed_out=exc.InitError(f"Dome did not open within {MOTION_TIMEOUT:.0f}s."),
+            )
+
+    async def _run_motion(
+        self, action: Coroutine[Any, Any, None], aborted: exc.PyobsError, timed_out: exc.PyobsError
+    ) -> None:
+        try:
+            await run_abortable(action, self._abort_motion, MOTION_TIMEOUT, aborted=aborted, timed_out=timed_out)
+        except (exc.AbortedError, exc.InitAbortedError):
+            # the command that took over sets the status
+            raise
+        except Exception:
+            # _update_status() leaves INITIALIZING and PARKING alone, so end them here
+            if self.motion_status() in (MotionStatus.INITIALIZING, MotionStatus.PARKING):
+                await self._change_motion_status(MotionStatus.IDLE)
+            raise
+
+    async def _open_dome(self, interrupted: bool) -> None:
+        # after an interrupted park() the telemetry may still say OPEN with the close command under way
+        is_open = self.brot.dome.shutter == DomeShutterStatus.OPEN and not interrupted
+        if is_open and self.brot.dome.status == DomeStatus.TRACKING:
+            # tell others anyway, they may wait for it, e.g. to initialize the telescope
+            await self._change_motion_status(MotionStatus.POSITIONED)
+            await self.comm.send_event(RoofOpenedEvent())
             return
         elif self.brot.dome.status == DomeStatus.ERROR:
             await self._error_state("Dome is in error state. Cannot open.")
@@ -128,7 +166,17 @@ class BrotDome(BaseDome, IDome):
 
     @timeout(300)
     async def park(self, **kwargs: Any) -> None:
-        if self.brot.dome.status == DomeStatus.PARKED and self.brot.dome.shutter == DomeShutterStatus.CLOSED:
+        interrupted = self._motion_lock.locked()
+        async with LockWithAbort(self._motion_lock, self._abort_motion):
+            await self._run_motion(
+                self._close_dome(interrupted),
+                aborted=exc.AbortedError("Closing the dome was aborted by another command."),
+                timed_out=exc.ParkError(f"Dome did not close within {MOTION_TIMEOUT:.0f}s."),
+            )
+
+    async def _close_dome(self, interrupted: bool) -> None:
+        closed = self.brot.dome.status == DomeStatus.PARKED and self.brot.dome.shutter == DomeShutterStatus.CLOSED
+        if closed and not interrupted:
             return
         elif self.brot.dome.status == DomeStatus.ERROR:
             await self._error_state("Dome is in error state. Cannot close/park.")

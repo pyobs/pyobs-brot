@@ -10,10 +10,14 @@ from pyobs.modules import timeout
 from pyobs.modules.roof.baseroof import BaseRoof
 from pyobs.utils import exceptions as exc
 from pyobs.utils.enums import MotionStatus
+from pyobs.utils.threads import LockWithAbort
 
-from ._settle import check_not_local, refusal_check, wait_until_settled
+from ._settle import check_not_local, refusal_check, run_abortable, wait_until_settled
 
 log = logging.getLogger(__name__)
+
+# seconds after which opening or closing the roof is given up
+MOTION_TIMEOUT = 300.0
 
 
 class BrotRoof(BaseRoof):
@@ -27,6 +31,10 @@ class BrotRoof(BaseRoof):
         BaseRoof.__init__(self, **kwargs)
         self.mqtt = MQTTTransport(host, port)
         self.brot = BROT(self.mqtt, name)
+
+        # only one of init() and park() at a time, the latest one wins
+        self._motion_lock = asyncio.Lock()
+        self._abort_motion = asyncio.Event()
 
         # add thread for pulling the status constantly
         self.add_background_task(self._update_status_task)
@@ -72,7 +80,22 @@ class BrotRoof(BaseRoof):
             raise exc.InitRefusedError("Weather seems to be bad.")
 
         log.info("Opening roof")
-        if self.brot.roof.status == RoofStatus.OPEN:
+        interrupted = self._motion_lock.locked()
+        async with LockWithAbort(self._motion_lock, self._abort_motion):
+            await run_abortable(
+                self._open_roof(interrupted),
+                self._abort_motion,
+                MOTION_TIMEOUT,
+                aborted=exc.InitAbortedError("Opening the roof was aborted by another command."),
+                timed_out=exc.InitError(f"Roof did not open within {MOTION_TIMEOUT:.0f}s."),
+            )
+
+    async def _open_roof(self, interrupted: bool) -> None:
+        # after an interrupted park() the telemetry may still say OPEN with the close command under way
+        if self.brot.roof.status == RoofStatus.OPEN and not interrupted:
+            # tell others anyway, they may wait for it, e.g. to initialize the telescope
+            await self._change_motion_status(MotionStatus.POSITIONED)
+            await self.comm.send_event(RoofOpenedEvent())
             return
         elif self.brot.roof.status == RoofStatus.ERROR:
             await self._error_state("Roof is in error state. Cannot open.")
@@ -93,7 +116,19 @@ class BrotRoof(BaseRoof):
 
     @timeout(300)
     async def park(self, **kwargs: Any) -> None:
-        if self.brot.roof.status == RoofStatus.CLOSED:
+        interrupted = self._motion_lock.locked()
+        async with LockWithAbort(self._motion_lock, self._abort_motion):
+            await run_abortable(
+                self._close_roof(interrupted),
+                self._abort_motion,
+                MOTION_TIMEOUT,
+                aborted=exc.AbortedError("Closing the roof was aborted by another command."),
+                timed_out=exc.ParkError(f"Roof did not close within {MOTION_TIMEOUT:.0f}s."),
+            )
+
+    async def _close_roof(self, interrupted: bool) -> None:
+        # after an interrupted init() the telemetry may still say CLOSED with the open command under way
+        if self.brot.roof.status == RoofStatus.CLOSED and not interrupted:
             return
         elif self.brot.roof.status == RoofStatus.ERROR:
             await self._error_state("Roof is in error state. Cannot close.")
@@ -114,6 +149,8 @@ class BrotRoof(BaseRoof):
         await self._change_motion_status(MotionStatus.PARKED)
 
     async def stop_motion(self, device: str | None = None, **kwargs: Any) -> None:
+        if self._motion_lock.locked():
+            self._abort_motion.set()
         await self.brot.roof.stop()
 
     async def _error_state(self, mess: str = "Roof is in error state.", log_once: bool = False) -> None:
