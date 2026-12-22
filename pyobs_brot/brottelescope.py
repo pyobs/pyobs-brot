@@ -37,6 +37,7 @@ from pyobs.modules import timeout
 from pyobs.modules.telescope.basetelescope import BaseTelescope
 from pyobs.utils import exceptions as exc
 from pyobs.utils.enums import MotionStatus
+from pyobs.utils.parallel import run_abortable
 from pyobs.utils.publisher import CsvPublisher
 from pyobs.utils.threads import LockWithAbort
 from pyobs.utils.time import Time
@@ -46,7 +47,6 @@ from ._settle import (
     check_not_local,
     check_settling_alive,
     refusal_check,
-    run_abortable,
     wait_until_settled,
 )
 from ._weather import build_weather_publisher
@@ -370,27 +370,19 @@ class BrotBaseTelescope(
             AbortedError: If another motion command took over.
             MoveError: If the move did not finish in time.
         """
-        move_task = asyncio.create_task(move)
-        abort_task = asyncio.create_task(abort_event.wait())
+        timed_out = exc.MoveError(f"Move did not finish within {MOVE_TIMEOUT:.0f}s.")
         try:
-            done, _ = await asyncio.wait(
-                {move_task, abort_task}, timeout=MOVE_TIMEOUT, return_when=asyncio.FIRST_COMPLETED
+            await run_abortable(
+                move,
+                abort_event,
+                MOVE_TIMEOUT,
+                aborted=exc.AbortedError("Move was aborted by another motion command."),
+                timed_out=timed_out,
             )
-        finally:
-            move_task.cancel()
-            abort_task.cancel()
-            # let the move unwind before the lock is released
-            await asyncio.gather(move_task, abort_task, return_exceptions=True)
-
-        if move_task in done:
-            move_task.result()
-        elif abort_task in done:
-            raise exc.AbortedError("Move was aborted by another motion command.")
-        else:
-            raise exc.MoveError(
-                f"Move did not finish within {MOVE_TIMEOUT:.0f}s, "
-                f"motion state {self.brot.telescope._telemetry.TELESCOPE.MOTION_STATE}."
-            )
+        except exc.MoveError as e:
+            if e is timed_out:
+                log.error("Move timed out in motion state %s.", self.brot.telescope._telemetry.TELESCOPE.MOTION_STATE)
+            raise
 
     async def _move_radec(self, ra: float, dec: float, abort_event: asyncio.Event) -> None:
         async def move() -> None:
