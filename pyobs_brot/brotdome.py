@@ -12,9 +12,10 @@ from pyobs.modules import timeout
 from pyobs.modules.roof.basedome import BaseDome
 from pyobs.utils import exceptions as exc
 from pyobs.utils.enums import MotionStatus
+from pyobs.utils.parallel import run_abortable
 from pyobs.utils.threads import LockWithAbort
 
-from ._settle import check_not_local, check_settling_alive, refusal_check, run_abortable
+from ._settle import check_not_local, check_settling_alive, refusal_check
 
 log = logging.getLogger(__name__)
 
