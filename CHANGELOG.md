@@ -13,6 +13,8 @@ Entries for releases before this file existed were generated from commit subject
 
 - Requires pyobs-core 2.54.0 or newer.
 
+## [2.14.3] - 2026-12-22
+
 ### Fixed
 
 - Roof, dome and telescope give up `init()` and `park()` after 5 minutes instead of waiting forever. On
