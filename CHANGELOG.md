@@ -9,6 +9,8 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+## [2.14.4] - 2026-12-22
+
 ### Changed
 
 - Requires pyobs-core 2.54.0 or newer.
