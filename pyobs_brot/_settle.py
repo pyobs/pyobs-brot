@@ -1,6 +1,7 @@
 import asyncio
 import time
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Coroutine, Iterable
+from typing import Any
 
 from pybrotlib.telemetry import Telemetry
 from pybrotlib.transport.transport import Transport
@@ -94,6 +95,43 @@ async def wait_until_settled(
             await resend()
             last_resend = time.monotonic()
         await asyncio.sleep(poll_interval)
+
+
+async def run_abortable(
+    action: Coroutine[Any, Any, None],
+    abort_event: asyncio.Event,
+    timeout: float,
+    aborted: exc.PyobsError,
+    timed_out: exc.PyobsError,
+) -> None:
+    """Run an action until it is done, gets aborted or takes longer than `timeout`.
+
+    @timeout only tells remote callers how long to wait, so without this a wait for a state that never comes would
+    hang forever.
+
+    Args:
+        action: Coroutine that sends the commands and returns once they are done.
+        abort_event: Set by the next command, which is waiting for the lock.
+        timeout: Seconds after which the action is given up.
+        aborted: Raised if another command took over.
+        timed_out: Raised if the action did not finish in time.
+    """
+    action_task = asyncio.create_task(action)
+    abort_task = asyncio.create_task(abort_event.wait())
+    try:
+        done, _ = await asyncio.wait({action_task, abort_task}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        action_task.cancel()
+        abort_task.cancel()
+        # let the action unwind before the lock is released
+        await asyncio.gather(action_task, abort_task, return_exceptions=True)
+
+    if action_task in done:
+        action_task.result()
+    elif abort_task in done:
+        raise aborted
+    else:
+        raise timed_out
 
 
 async def check_settling_alive(
