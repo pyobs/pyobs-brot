@@ -2814,7 +2814,7 @@ wheels = [
 
 [[package]]
 name = "pybrotlib"
-version = "1.12.0"
+version = "1.12.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiomqtt" },
@@ -2822,9 +2822,9 @@ dependencies = [
     { name = "httpx" },
     { name = "pyyaml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e9/96/186c8f381c1621e26d03a747bc8ab2b9cd0f80fa123f84577b3946578c41/pybrotlib-1.12.0.tar.gz", hash = "sha256:671398bbbfdef8911c2fe2b2faa934698e0963806869dabf1edc1bf76eca1aed", size = 19699, upload-time = "2026-12-21T19:51:56.283Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/bc/52/2b73d31f8d98cd30a8ab09f2ce27ac15dd9b637aa1f73aa18996883b0b7b/pybrotlib-1.12.1.tar.gz", hash = "sha256:6051bf2853cb071312ec1154e8f234ac139ecf68298623e508538144d584bb18", size = 19759, upload-time = "2026-12-22T01:30:16.232Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/67/d1/f4383c1ddd7ad01af6a6f30083491f1a31a5322d2396c9b42e72292833d3/pybrotlib-1.12.0-py3-none-any.whl", hash = "sha256:ad20d97f8f585ec6bd1308cb51eca84f54ea4dc36eb758212ed21c62499d4d10", size = 26498, upload-time = "2026-12-21T19:51:55.143Z" },
+    { url = "https://files.pythonhosted.org/packages/e6/22/67fb3029e6385fe051884a1c9e7e072bb3526073015fc08ec9014a893c90/pybrotlib-1.12.1-py3-none-any.whl", hash = "sha256:e024ca2ee0c60a1fc315fdcbf644232585c9fb934f960cff57436906b7a3ea09", size = 26555, upload-time = "2026-12-22T01:30:15.496Z" },
 ]
 
 [[package]]
