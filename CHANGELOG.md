@@ -9,6 +9,12 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+### Fixed
+
+- A focus move that fails because the telescope is parking or initializing no longer sets the motion status to `ERROR`. This hid the `PARKING` status, so that a failed autofocus stopped the telescope and thereby aborted its parking in bad weather.
+
+## [2.14.4] - 2026-12-22
+
 ### Changed
 
 - Requires pyobs-core 2.54.0 or newer.

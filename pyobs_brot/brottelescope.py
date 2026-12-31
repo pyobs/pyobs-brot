@@ -449,7 +449,8 @@ class BrotBaseTelescope(
         """Move the focus axis to `target` and wait until it has arrived.
 
         Sets the IFocuser motion status to SLEWING and to ERROR if the move fails. On success the status is left
-        for the caller to set.
+        for the caller to set. A move that fails because the telescope is parking or initializing is no error of the
+        telescope: ERROR would hide the PARKING from others, and _update() sets the status once that is done.
         """
         await self._change_motion_status(MotionStatus.SLEWING, interface="IFocuser")
         self._focus_target = None
@@ -463,9 +464,15 @@ class BrotBaseTelescope(
             await self.brot.focus.set(target)
             await self._wait_for_focus(target, deadline, refused)
         except BaseException:
-            await self._change_motion_status(MotionStatus.ERROR, interface="IFocuser")
+            if not self._is_starting_or_parking():
+                await self._change_motion_status(MotionStatus.ERROR, interface="IFocuser")
             raise
         self._focus_target = target
+
+    def _is_starting_or_parking(self) -> bool:
+        """Whether the telescope is initializing or parking. The lock is held before the telemetry shows it, the
+        status also covers what was not started by this module."""
+        return self._startup_lock.locked() or self.motion_status() in (MotionStatus.INITIALIZING, MotionStatus.PARKING)
 
     async def _settle_offsets(
         self,
