@@ -243,6 +243,42 @@ async def test_focus_fails_if_telescope_not_ready() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("shown_by", ["lock", "status"])
+async def test_focus_refused_while_parking_is_no_error(shown_by: str) -> None:
+    """The night of 2026-12-30: bad weather parks the telescope during a focus series."""
+    telescope = BrotRaDecTelescope(host="localhost", name="telescope")
+    telescope.brot.focus = MagicMock()
+    telescope.brot.focus.position = 10.0
+    telescope.brot.focus.set = AsyncMock()
+    telescope.brot.telescope._telemetry.TELESCOPE.READY_STATE = 1.0
+    telescope.comm.set_state = AsyncMock()  # type: ignore[method-assign]
+    telescope.comm.send_event = AsyncMock()  # type: ignore[method-assign]
+    await telescope._change_motion_status(MotionStatus.TRACKING)
+    statuses: list[MotionStatus] = []
+
+    async def refuse(*args: Any) -> None:
+        # park() starts while the focus is moving
+        if shown_by == "lock":
+            await telescope._startup_lock.acquire()
+        else:
+            await telescope._change_motion_status(MotionStatus.PARKING)
+        raise exc.MoveError("PLC refused focus: telescope not online")
+
+    telescope._wait_for_focus = refuse  # type: ignore[method-assign, assignment]
+    telescope.comm.send_event.side_effect = lambda event: statuses.append(event.status)
+
+    with pytest.raises(exc.MoveError, match="refused"):
+        await telescope.set_focus(11.0)
+
+    assert MotionStatus.ERROR not in statuses
+    assert telescope.motion_status() != MotionStatus.ERROR
+
+    # and the status is right again as soon as _update() has seen the parked telescope
+    await telescope._change_motion_status(MotionStatus.PARKED)
+    assert telescope.motion_status() == telescope.motion_status("IFocuser") == MotionStatus.PARKED
+
+
+@pytest.mark.asyncio
 @pytest.mark.usefixtures("fast_moves", "fresh_telemetry")
 async def test_focus_resends_command(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(

@@ -186,3 +186,14 @@ async def test_focus_is_not_in_error_after_the_key_was_turned() -> None:
     with pytest.raises(exc.ModuleLocalError):
         await module.set_focus(1.0)
     assert module._change_motion_status.await_args_list[-1].args[0] == MotionStatus.IDLE
+
+
+@pytest.mark.asyncio
+async def test_focus_does_not_hide_parking_after_the_key_was_turned() -> None:
+    module = _module(BrotRaDecTelescope, True)
+    module.mqtt.telemetry.TELESCOPE.READY_STATE = 1.0
+    module._is_starting_or_parking = lambda: True
+    module._change_motion_status = AsyncMock()
+    with pytest.raises(exc.ModuleLocalError):
+        await module.set_focus(1.0)
+    assert [c.args[0] for c in module._change_motion_status.await_args_list] == [MotionStatus.SLEWING]
