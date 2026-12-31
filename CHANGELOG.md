@@ -9,6 +9,10 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+### Added
+
+- Option `lock_on_local` for telescope, dome and roof (default off). While the cabinet key is on Local or its position is unknown, nothing is sent to the PLC, also no stop, weather or UT1-UTC. On Local the module goes to local mode.
+
 ### Fixed
 
 - A focus move that fails because the telescope is parking or initializing no longer sets the motion status to `ERROR`. This hid the `PARKING` status, so that a failed autofocus stopped the telescope and thereby aborted its parking in bad weather.

@@ -52,6 +52,18 @@ A basic telescope configuration would look like this:
 `class: pyobs_brot.BrotRoof`.
 
 
+### Local/Remote key
+
+With `lock_on_local: true`, telescope, dome and roof send nothing to the PLC while the cabinet key is on Local, not even a
+stop, weather or UT1-UTC. An unknown key position (no or old telemetry, PLC offline) counts as Local. On Local the module
+goes to local mode, in which it rejects all commands, and back when the key is on Remote again. Motions that are under
+way when the key is turned are not stopped. Bad weather does not close the dome or roof in this case, so somebody has to
+be on site.
+
+This is for sites where another program controls the telescope in Local (IAG 50cm). The PLC has to publish
+`TELESCOPE.STATUS.LOCAL_MODE`. Set `pause_on_local` in the mastermind of pyobs-core as well. The default is off.
+
+
 Dependencies
 ------------
 * [pyobs-core](https://github.com/pyobs/pyobs-core) for the core functionality.

@@ -2814,7 +2814,7 @@ wheels = [
 
 [[package]]
 name = "pybrotlib"
-version = "1.12.1"
+version = "1.13.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiomqtt" },
@@ -2822,9 +2822,9 @@ dependencies = [
     { name = "httpx" },
     { name = "pyyaml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/bc/52/2b73d31f8d98cd30a8ab09f2ce27ac15dd9b637aa1f73aa18996883b0b7b/pybrotlib-1.12.1.tar.gz", hash = "sha256:6051bf2853cb071312ec1154e8f234ac139ecf68298623e508538144d584bb18", size = 19759, upload-time = "2026-12-22T01:30:16.232Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/3b/17/428792d640981af02aea9b6bd4308722ecfc1c129d2393205fb44bca21f8/pybrotlib-1.13.0.tar.gz", hash = "sha256:e9a3f93332c78068686946aaa423213dc59f68a158a533f7eab45ee47db26715", size = 20375, upload-time = "2026-12-31T13:49:18.51Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e6/22/67fb3029e6385fe051884a1c9e7e072bb3526073015fc08ec9014a893c90/pybrotlib-1.12.1-py3-none-any.whl", hash = "sha256:e024ca2ee0c60a1fc315fdcbf644232585c9fb934f960cff57436906b7a3ea09", size = 26555, upload-time = "2026-12-22T01:30:15.496Z" },
+    { url = "https://files.pythonhosted.org/packages/89/ef/c6dfacf5434f68f95da904b4074974e9080f296aea4df8f390aad99d1e79/pybrotlib-1.13.0-py3-none-any.whl", hash = "sha256:b12d1a02b6cd0f18d27ab88c195dfc2183dd19587d9e5b09a9142e4d46d3324a", size = 27151, upload-time = "2026-12-31T13:49:17.768Z" },
 ]
 
 [[package]]
@@ -3156,8 +3156,8 @@ dev = [
 requires-dist = [
     { name = "astropy", specifier = ">=7.0.1,<9" },
     { name = "paho-mqtt", specifier = ">=2.1.0" },
-    { name = "pybrotlib", specifier = ">=1.12.0" },
-    { name = "pyobs-core", extras = ["full"], specifier = ">=2.54.0,<3" },
+    { name = "pybrotlib", specifier = ">=1.13.0" },
+    { name = "pyobs-core", extras = ["full"], specifier = ">=2.60.0,<3" },
 ]
 
 [package.metadata.requires-dev]
@@ -3172,7 +3172,7 @@ dev = [
 
 [[package]]
 name = "pyobs-core"
-version = "2.54.0"
+version = "2.60.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -3192,9 +3192,9 @@ dependencies = [
     { name = "slixmpp" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a9/8f/d0614f37d310df5cbc2c416f226e94f9e498c506c5d350e0d0e4b3025bea/pyobs_core-2.54.0.tar.gz", hash = "sha256:ed4ef31aac70e97e8b8087dfa49a0d65139b757e0abc1b4fdd1e5a1e3b873ab4", size = 548524, upload-time = "2026-12-22T16:03:47.523Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d1/04/06651100472bc52b785727514b7eaad47ebce63441129f9f7a6bed0e2eeb/pyobs_core-2.60.0.tar.gz", hash = "sha256:34854debef4392bcebe2e660d79185657889b55a465fefb04e00d5a1413eaa89", size = 562892, upload-time = "2026-12-31T13:55:03.064Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/0b/80/e598c4a03ed6173bf8a7828f7ac666275b84a366aaef43828707a67bb0d2/pyobs_core-2.54.0-py3-none-any.whl", hash = "sha256:e08e790a5b256f89e38b21ff5dee79c03d579e02c2aace1a55c7575a641535d8", size = 804442, upload-time = "2026-12-22T16:03:46.253Z" },
+    { url = "https://files.pythonhosted.org/packages/2f/6d/d78b36ad68a9560b03531a89fcd9790022dbddd5d1bbf7c92386d0eade32/pyobs_core-2.60.0-py3-none-any.whl", hash = "sha256:aa387ce568892b2e28ed8a10e75f335311fd3a739d652ef487d2983c297ee553", size = 821405, upload-time = "2026-12-31T13:55:00.982Z" },
 ]
 
 [package.optional-dependencies]

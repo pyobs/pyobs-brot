@@ -9,7 +9,6 @@ from typing import Any, ClassVar
 import numpy as np
 from pybrotlib import BROT  # type: ignore
 from pybrotlib.components.telescope import MotionState, TelescopeStatus  # type: ignore
-from pybrotlib.transport import MQTTTransport  # type: ignore
 from pybrotlib.weather import Dut1Publisher  # type: ignore
 from pyobs.interfaces import (
     AltAzOffsetState,
@@ -42,6 +41,7 @@ from pyobs.utils.publisher import CsvPublisher
 from pyobs.utils.threads import LockWithAbort
 from pyobs.utils.time import Time
 
+from ._local import KeyTransport, SkipWhileLocked, follow_key, is_locked, raise_if_locked
 from ._settle import (
     RefusalCheck,
     check_not_local,
@@ -152,11 +152,14 @@ class BrotBaseTelescope(
         publish_dut1: bool = False,
         dut1_interval: float = 60.0,
         focus_speed: float = 0.1,
+        lock_on_local: bool = False,
         **kwargs: Any,
     ):
         """
         Args:
             focus_speed: Speed of the focus axis [mm/s], used to compute how long a focus move may take.
+            lock_on_local: Send nothing to the PLC while the cabinet key is on Local or its position is unknown, and set
+                the module to local mode on Local. Only for PLCs that publish TELESCOPE.STATUS.LOCAL_MODE.
         """
         super().__init__(
             motion_status_interfaces=list(self.MOTION_STATUS_INTERFACES),
@@ -164,11 +167,18 @@ class BrotBaseTelescope(
             **kwargs,
         )
 
-        self.mqtt = MQTTTransport(host, port, ra_in_hours=ra_in_hours, multi_field_commands=multi_field_commands)
+        self.mqtt = KeyTransport(
+            host,
+            port,
+            ra_in_hours=ra_in_hours,
+            multi_field_commands=multi_field_commands,
+            lock_on_local=lock_on_local,
+        )
+        publisher_transport = SkipWhileLocked(self.mqtt) if lock_on_local else self.mqtt
         self.brot = BROT(self.mqtt, name)
         self._skipped_model_terms: set[str] = set()
         self.weather = build_weather_publisher(
-            self.mqtt,
+            publisher_transport,
             name,
             source=weather_source,
             url=weather_url,
@@ -177,7 +187,7 @@ class BrotBaseTelescope(
             max_age=weather_max_age,
         )
         # like the weather publisher, enable this on one BROT module per site only
-        self.dut1 = Dut1Publisher(self.mqtt, name, interval=dut1_interval) if publish_dut1 else None
+        self.dut1 = Dut1Publisher(publisher_transport, name, interval=dut1_interval) if publish_dut1 else None
         self.temperatures: dict[str, str] = {} if temperatures is None else temperatures
         self._missing_temperature_sensors: set[str] = set()
         self._temperature_readings: dict[str, float] = {}
@@ -263,6 +273,8 @@ class BrotBaseTelescope(
                 break
 
     async def _update(self) -> None:
+        await follow_key(self, self.mqtt)
+
         # the broker can stay up while the PLC is gone, leaving telemetry frozen: don't report it as current
         if self.mqtt.plc_online is False:
             await self._error_state("PLC is offline.", log_once=True)
@@ -286,7 +298,7 @@ class BrotBaseTelescope(
                     await self._change_motion_status(MotionStatus.TRACKING)
                 else:
                     await self._change_motion_status(MotionStatus.POSITIONED)
-                await self.comm.set_state(IReady, ReadyState(ready=True))
+                await self.comm.set_state(IReady, ReadyState(ready=not is_locked(self.mqtt)))
             case TelescopeStatus.ERROR:
                 await self._error_state(log_once=True)
                 await self.comm.set_state(IReady, ReadyState(ready=False))
@@ -463,6 +475,11 @@ class BrotBaseTelescope(
             refused = refusal_check(self.mqtt, "focus", exc.MoveError)
             await self.brot.focus.set(target)
             await self._wait_for_focus(target, deadline, refused)
+        except exc.ModuleLocalError:
+            # somebody on site took over, the focus is fine
+            if not self._is_starting_or_parking():
+                await self._change_motion_status(MotionStatus.IDLE, interface="IFocuser")
+            raise
         except BaseException:
             if not self._is_starting_or_parking():
                 await self._change_motion_status(MotionStatus.ERROR, interface="IFocuser")
@@ -647,6 +664,8 @@ class BrotBaseTelescope(
                 await self._error_state("Telescope can not be initialized, it has errors.")
                 raise exc.InitError("Telescope can not be initialized, it has errors.")
 
+        raise_if_locked(self.mqtt)
+
         # a startup is already running: join it instead of requesting another one
         pending = self.brot.telescope._telemetry.TELESCOPE.READY_STATE in (0.7, 0.8)
         refused: RefusalCheck | None = None
@@ -701,6 +720,7 @@ class BrotBaseTelescope(
                 await self._error_state("Telescope can not be parked, it has errors.")
                 raise exc.ParkError("Telescope can not be parked, it has errors.")
 
+        raise_if_locked(self.mqtt)
         check_not_local(self.brot.telescope._telemetry, exc.ParkError)
 
         log.info("Parking telescope...")
@@ -1019,6 +1039,10 @@ class BrotAltAzDerotatorTelescope(BrotAltAzTelescope, IRotation):
                 while time.monotonic() < deadline:
                     await check_settling_alive(self.mqtt, refused=refused)
                     await asyncio.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
+        except exc.ModuleLocalError:
+            # somebody on site took over, the derotator is fine
+            await self._change_motion_status(self.motion_status(), interface="IRotation")
+            raise
         except Exception:
             await self._change_motion_status(MotionStatus.ERROR, interface="IRotation")
             raise

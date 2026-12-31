@@ -6,6 +6,8 @@ from pybrotlib.telemetry import Telemetry
 from pybrotlib.transport.transport import Transport
 from pyobs.utils import exceptions as exc
 
+from ._local import raise_if_locked
+
 DEFAULT_RESEND_INTERVAL = 20.0
 DEFAULT_STALE_AFTER = 5.0
 DEFAULT_POLL_INTERVAL = 0.1
@@ -59,6 +61,8 @@ def _check_alive(transport: Transport, stale_after: float, refused: RefusalCheck
     # a refusal explains a missing reaction better than anything else, so check it first
     if refused is not None:
         refused()
+    # key turned to Local while waiting: the motion may go on, but it is no longer ours
+    raise_if_locked(transport)
     # plc_online is None for PLCs without last-will support: unknown, fall through to the stall check
     if transport.plc_online is False:
         raise exc.MoveError("PLC went offline while waiting to settle.")
