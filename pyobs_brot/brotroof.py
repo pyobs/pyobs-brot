@@ -4,7 +4,6 @@ from typing import Any
 
 from pybrotlib import BROT
 from pybrotlib.components.roof import RoofStatus
-from pybrotlib.transport import MQTTTransport
 from pyobs.events import RoofClosingEvent, RoofOpenedEvent
 from pyobs.modules import timeout
 from pyobs.modules.roof.baseroof import BaseRoof
@@ -13,6 +12,7 @@ from pyobs.utils.enums import MotionStatus
 from pyobs.utils.parallel import run_abortable
 from pyobs.utils.threads import LockWithAbort
 
+from ._local import KeyTransport, follow_key, raise_if_locked
 from ._settle import check_not_local, refusal_check, wait_until_settled
 
 log = logging.getLogger(__name__)
@@ -27,10 +27,16 @@ class BrotRoof(BaseRoof):
         host: str,
         name: str,
         port: int = 1883,
+        lock_on_local: bool = False,
         **kwargs: Any,
     ):
+        """
+        Args:
+            lock_on_local: Send nothing to the PLC while the cabinet key is on Local or its position is unknown, and set
+                the module to local mode on Local. Only for PLCs that publish TELESCOPE.STATUS.LOCAL_MODE.
+        """
         BaseRoof.__init__(self, **kwargs)
-        self.mqtt = MQTTTransport(host, port)
+        self.mqtt = KeyTransport(host, port, lock_on_local=lock_on_local)
         self.brot = BROT(self.mqtt, name)
 
         # only one of init() and park() at a time, the latest one wins
@@ -49,6 +55,7 @@ class BrotRoof(BaseRoof):
 
     async def _update_status_task(self) -> None:
         while True:
+            await follow_key(self, self.mqtt)
             if self.mqtt.connected:
                 await self._update_status()
             await asyncio.sleep(1)
@@ -102,6 +109,7 @@ class BrotRoof(BaseRoof):
             await self._error_state("Roof is in error state. Cannot open.")
             raise exc.InitError("Roof is in error state. Cannot open.")
 
+        raise_if_locked(self.mqtt)
         await self._change_motion_status(MotionStatus.INITIALIZING)
 
         # send open command; key on Local: nothing was started and the roof is fine, so not an InitError
@@ -134,6 +142,7 @@ class BrotRoof(BaseRoof):
         elif self.brot.roof.status == RoofStatus.ERROR:
             await self._error_state("Roof is in error state. Cannot close.")
             raise exc.ParkError("Roof is in error state. Cannot close.")
+        raise_if_locked(self.mqtt)
         check_not_local(self.brot.roof._telemetry, exc.ParkError)
 
         await self._change_motion_status(MotionStatus.PARKING)

@@ -9,6 +9,10 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+### Added
+
+- Option `lock_on_local` for telescope, dome and roof (default off). While the cabinet key is on Local or its position is unknown, nothing is sent to the PLC, also no stop, weather or UT1-UTC. On Local the module goes to local mode.
+
 ## [2.14.4] - 2026-12-22
 
 ### Changed
