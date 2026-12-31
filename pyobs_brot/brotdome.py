@@ -5,7 +5,6 @@ from typing import Any
 
 from pybrotlib import BROT
 from pybrotlib.components.dome import DomeShutterStatus, DomeStatus
-from pybrotlib.transport import MQTTTransport
 from pyobs.events import RoofClosingEvent, RoofOpenedEvent
 from pyobs.interfaces import AltAzState, FitsHeaderEntry, IDome, IPointingAltAz
 from pyobs.modules import timeout
@@ -15,6 +14,7 @@ from pyobs.utils.enums import MotionStatus
 from pyobs.utils.parallel import run_abortable
 from pyobs.utils.threads import LockWithAbort
 
+from ._local import KeyTransport, follow_key, raise_if_locked
 from ._settle import check_not_local, check_settling_alive, refusal_check
 
 log = logging.getLogger(__name__)
@@ -30,10 +30,16 @@ class BrotDome(BaseDome, IDome):
         name: str,
         port: int = 1883,
         keepalive: int = 60,
+        lock_on_local: bool = False,
         **kwargs: Any,
     ):
+        """
+        Args:
+            lock_on_local: Send nothing to the PLC while the cabinet key is on Local or its position is unknown, and set
+                the module to local mode on Local. Only for PLCs that publish TELESCOPE.STATUS.LOCAL_MODE.
+        """
         BaseDome.__init__(self, **kwargs)
-        self.mqtt = MQTTTransport(host, port)
+        self.mqtt = KeyTransport(host, port, lock_on_local=lock_on_local)
         self.brot = BROT(self.mqtt, name)
 
         # only one of init() and park() at a time, the latest one wins
@@ -64,6 +70,7 @@ class BrotDome(BaseDome, IDome):
     async def _update_status(self) -> None:
         while True:
             try:
+                await follow_key(self, self.mqtt)
                 current_state = self.motion_status()
                 new_state = current_state
                 if self.mqtt.plc_online is False:
@@ -134,6 +141,7 @@ class BrotDome(BaseDome, IDome):
             await self._error_state("Dome is in error state. Cannot open.")
             raise exc.InitError("Dome is in error state. Cannot open.")
 
+        raise_if_locked(self.mqtt)
         await self._change_motion_status(MotionStatus.INITIALIZING)
 
         # key on Local: nothing was started and the dome is fine, so not an InitError
@@ -182,6 +190,7 @@ class BrotDome(BaseDome, IDome):
         elif self.brot.dome.status == DomeStatus.ERROR:
             await self._error_state("Dome is in error state. Cannot close/park.")
             raise exc.ParkError("Dome is in error state. Cannot close/park.")
+        raise_if_locked(self.mqtt)
         check_not_local(self.brot.dome._telemetry, exc.ParkError)
 
         await self._change_motion_status(MotionStatus.PARKING)
